@@ -637,6 +637,52 @@ def _rewrite_font_names(tt: TTFont, font_name: str, subfamily: str = "Regular") 
         name_table.setName(value, name_id, 1, 0, 0)
 
 
+
+def _attach_zero_delta_wght_lock(tt: TTFont) -> None:
+    """
+    Attaches a minimal zero-delta wght (100..900, default 400) fvar + gvar + STAT table
+    to a baked static font so Android / One UI 9 Minikin & Skia recognize all weights 100..900
+    natively and NEVER apply synthetic faux-bolding to SemiBold (600) or Bold (700) text.
+    """
+    fvar = newTable("fvar")
+    axis = Axis()
+    axis.axisTag = "wght"
+    axis.minValue = 100.0
+    axis.defaultValue = 400.0
+    axis.maxValue = 900.0
+    axis.flags = 0
+    axis.axisNameID = tt["name"].addName("Weight")
+    fvar.axes.append(axis)
+    for inst_name, inst_val in (
+        ("Thin", 100.0),
+        ("Light", 300.0),
+        ("Regular", 400.0),
+        ("Medium", 500.0),
+        ("SemiBold", 600.0),
+        ("Bold", 700.0),
+        ("Black", 900.0),
+    ):
+        ni = NamedInstance()
+        ni.subfamilyNameID = tt["name"].addName(inst_name)
+        ni.coordinates = {"wght": inst_val}
+        fvar.instances.append(ni)
+    tt["fvar"] = fvar
+
+    gvar = newTable("gvar")
+    gvar.version = 1
+    gvar.reserved = 0
+    gvar.variations = {gname: [] for gname in tt.getGlyphOrder()}
+    tt["gvar"] = gvar
+
+    buildStatTable(tt, [{
+        "tag": "wght",
+        "name": "Weight",
+        "values": [
+            {"name": "Regular", "value": 400, "flags": 0x2},
+            {"name": "Bold", "value": 700},
+        ],
+    }])
+
 def _export_single(
     tt: TTFont,
     output_path: str,
@@ -690,6 +736,9 @@ def _export_single(
             result_tt["head"].macStyle |= 0x01
         else:
             result_tt["head"].macStyle &= ~0x01
+
+    if mode == "static" and "glyf" in result_tt:
+        _attach_zero_delta_wght_lock(result_tt)
 
     _rewrite_font_names(result_tt, font_name, subfamily)
     result_tt.save(output_path)
