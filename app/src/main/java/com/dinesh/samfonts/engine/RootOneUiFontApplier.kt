@@ -7,6 +7,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+data class ActiveSystemFont(
+    val displayName: String,
+    val isDefault: Boolean,
+    val fontFilePath: String?
+)
+
 /**
  * Applies a customized font system-wide on Samsung One UI 8.5 / 9 using Root (su),
  * matching the exact /data/app_fonts/0/ + sans.loc + flip_font_style live-refresh
@@ -30,13 +36,28 @@ object RootOneUiFontApplier {
     }
 
     /**
-     * Full One UI 9 Root Apply pipeline:
-     * 1. Installs the signed FlipFont APK via `su -c pm install -r` so One UI registers the font.
-     * 2. Copies DroidSans.ttf + DroidSans-Bold.ttf directly into `/data/app_fonts/0/<slug>/`.
-     * 3. Writes `/data/app_fonts/0/sans.loc` with `/data/app_fonts/0/<slug>#<DisplayName>`.
-     * 4. Grants WRITE_SECURE_SETTINGS and updates `flip_font_style` & `font_style_index`
-     *    in Settings.Global to trigger an instant live system-wide refresh (no reboot needed).
+     * Reads /data/app_fonts/0/sans.loc via root to show the exact currently active One UI font.
      */
+    suspend fun readActiveSystemFont(): ActiveSystemFont = withContext(Dispatchers.IO) {
+        try {
+            val (code, out) = execRoot("cat \"$SANS_LOC_FILE\" 2>/dev/null || echo 'default#default'")
+            if (code != 0 || out.isBlank() || out.startsWith("default#")) {
+                return@withContext ActiveSystemFont("Default", isDefault = true, fontFilePath = null)
+            }
+            val parts = out.lineSequence().firstOrNull()?.split("#", limit = 2)
+            val dir = parts?.getOrNull(0)?.trim().orEmpty()
+            val name = parts?.getOrNull(1)?.trim().orEmpty().ifEmpty { "Custom Font" }
+            if (name.equals("default", ignoreCase = true) || dir.equals("default", ignoreCase = true)) {
+                ActiveSystemFont("Default", isDefault = true, fontFilePath = null)
+            } else {
+                val ttfPath = if (dir.isNotEmpty()) "$dir/DroidSans.ttf" else null
+                ActiveSystemFont(displayName = name, isDefault = false, fontFilePath = ttfPath)
+            }
+        } catch (_: Exception) {
+            ActiveSystemFont("Default", isDefault = true, fontFilePath = null)
+        }
+    }
+
     suspend fun applySystemWideRoot(
         context: Context,
         regularTtf: File,
@@ -90,21 +111,16 @@ object RootOneUiFontApplier {
             execRoot("settings put global flip_font_style $fontIndex")
             execRoot("settings put global font_style_index $fontIndex")
 
-            // Also write via ContentResolver so SettingsObserver notifies SystemUI immediately
             try {
                 Settings.Global.putInt(context.contentResolver, "flip_font_style", fontIndex)
                 Settings.Global.putInt(context.contentResolver, "font_style_index", fontIndex)
             } catch (_: Exception) {
-                // Shell write above already succeeded
             }
 
-            "Applied \"$cleanName\" system-wide via Root! One UI should refresh immediately."
+            "Applied \"$cleanName\" system-wide via Root!"
         }
     }
 
-    /**
-     * Resets One UI 9 back to the stock system font via Root (`default#default` + flip_font_style 0).
-     */
     suspend fun resetToDefaultRoot(context: Context): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             if (!hasRoot()) {
@@ -121,15 +137,10 @@ object RootOneUiFontApplier {
                 Settings.Global.putInt(context.contentResolver, "font_style_index", 0)
             } catch (_: Exception) {
             }
-            "Reset to default One UI system font."
+            "Reset to Default One UI system font."
         }
     }
 
-    /**
-     * Computes Samsung's FlipFont index order matching One UI's FontPreview list:
-     * built-in entries (default, foundation, roboto, samsungone) followed by sorted
-     * com.monotype.android.font.* packages.
-     */
     private fun resolveFlipFontIndex(context: Context, targetPackage: String): Int {
         val builtIn = listOf("default", "foundation", "roboto", "samsungone")
         val installed = context.packageManager.getInstalledPackages(0)

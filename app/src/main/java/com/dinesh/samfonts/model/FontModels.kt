@@ -1,5 +1,11 @@
 package com.dinesh.samfonts.model
 
+enum class AppTab(val label: String) {
+    INSTALLED("Installed"),
+    AVAILABLE("Available"),
+    STUDIO("Studio")
+}
+
 data class FontAxis(
     val tag: String,
     val name: String,
@@ -15,6 +21,26 @@ data class FontMetadata(
     val isVariable: Boolean,
     val wasSynthesized: Boolean,
     val axes: List<FontAxis>
+)
+
+data class InstalledFontEntry(
+    val id: String,
+    val slug: String,
+    val displayName: String,
+    val sourceTag: String, // "SamFonts" or "System"
+    val regularPath: String,
+    val boldPath: String,
+    val sourceVfPath: String? = null,
+    val axisValues: Map<String, Float> = emptyMap(),
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class AvailableFontEntry(
+    val id: String,
+    val displayName: String,
+    val fileName: String,
+    val filePath: String,
+    val addedAt: Long = System.currentTimeMillis()
 )
 
 data class StylePreset(
@@ -36,7 +62,6 @@ enum class ExportMode(val apiValue: String, val title: String, val subtitle: Str
 }
 
 object DefaultStylePresets {
-    // Matches the One UI Sans Flex playground presets
     val presets: List<StylePreset> = listOf(
         StylePreset(
             label = "Thin 9",

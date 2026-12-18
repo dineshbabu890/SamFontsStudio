@@ -5,31 +5,40 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dinesh.samfonts.engine.ActiveSystemFont
 import com.dinesh.samfonts.engine.FlipFontApkBuilder
 import com.dinesh.samfonts.engine.FontInstaller
+import com.dinesh.samfonts.engine.FontLibraryStore
 import com.dinesh.samfonts.engine.PythonFontBridge
 import com.dinesh.samfonts.engine.RootOneUiFontApplier
+import com.dinesh.samfonts.model.AppTab
+import com.dinesh.samfonts.model.AvailableFontEntry
 import com.dinesh.samfonts.model.DefaultStylePresets
 import com.dinesh.samfonts.model.ExportMode
 import com.dinesh.samfonts.model.FontMetadata
+import com.dinesh.samfonts.model.InstalledFontEntry
 import com.dinesh.samfonts.model.StylePreset
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 data class StudioUiState(
+    val selectedTab: AppTab = AppTab.INSTALLED,
+    val isSearchVisible: Boolean = false,
+    val searchQuery: String = "",
     val isLoading: Boolean = false,
     val loadingMessage: String = "",
     val hasRoot: Boolean = false,
+    val activeSystemFont: ActiveSystemFont = ActiveSystemFont("Default", true, null),
+    val installedFonts: List<InstalledFontEntry> = emptyList(),
+    val availableFonts: List<AvailableFontEntry> = emptyList(),
+    // Active Studio state
     val activeFontFile: File? = null,
     val metadata: FontMetadata? = null,
     val axisValues: Map<String, Float> = emptyMap(),
@@ -68,98 +77,272 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val presets: List<StylePreset> = DefaultStylePresets.presets
 
     init {
+        refreshAllLibraries()
+    }
+
+    fun refreshAllLibraries() {
         viewModelScope.launch {
+            val ctx = getApplication<Application>()
             val rootAvailable = RootOneUiFontApplier.hasRoot()
-            _uiState.update { it.copy(hasRoot = rootAvailable) }
+            val activeFont = if (rootAvailable) {
+                RootOneUiFontApplier.readActiveSystemFont()
+            } else {
+                ActiveSystemFont("Default", true, null)
+            }
+            val installed = FontLibraryStore.loadInstalledFonts(ctx)
+            val available = FontLibraryStore.loadAvailableFonts(ctx)
+            _uiState.update {
+                it.copy(
+                    hasRoot = rootAvailable,
+                    activeSystemFont = activeFont,
+                    installedFonts = installed,
+                    availableFonts = available
+                )
+            }
         }
     }
 
-    fun importFontFromUri(uri: Uri) {
+    fun selectTab(tab: AppTab) {
+        _uiState.update { it.copy(selectedTab = tab, isSearchVisible = false, searchQuery = "") }
+        if (tab == AppTab.INSTALLED) {
+            refreshAllLibraries()
+        }
+    }
+
+    fun toggleSearch() {
+        _uiState.update {
+            val next = !it.isSearchVisible
+            it.copy(isSearchVisible = next, searchQuery = if (next) it.searchQuery else "")
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    /**
+     * Adds a single .ttf/.otf from storage into Available and immediately opens it in Studio.
+     */
+    fun addSingleFontFromStorage(uri: Uri, openInStudio: Boolean = true) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoading = true,
-                    loadingMessage = "Reading font file...",
+                    loadingMessage = "Importing font...",
                     errorMessage = null,
                     statusMessage = null
                 )
             }
-
-            val context = getApplication<Application>()
-            val copyResult = withContext(Dispatchers.IO) {
-                runCatching {
-                    val fileName = resolveFileName(context, uri) ?: "imported_font.ttf"
-                    val ext = fileName.substringAfterLast('.', "ttf").lowercase(Locale.US)
-                    val workDir = File(context.filesDir, "fonts").apply { mkdirs() }
-                    val rawFile = File(workDir, "source_input.$ext")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        rawFile.outputStream().use { output -> input.copyTo(output) }
-                    } ?: error("Unable to open selected font file")
-                    rawFile
-                }
-            }
-
-            val rawFile = copyResult.getOrElse { err ->
-                _uiState.update {
-                    it.copy(isLoading = false, errorMessage = err.message ?: "Import failed")
-                }
-                return@launch
-            }
-
-            val inspectResult = PythonFontBridge.inspectFont(rawFile)
-            val inspected = inspectResult.getOrElse { err ->
-                _uiState.update {
-                    it.copy(isLoading = false, errorMessage = err.message ?: "Invalid font file")
-                }
-                return@launch
-            }
-
-            if (inspected.isVariable && inspected.axes.isNotEmpty()) {
-                val defaults = inspected.axes.associate { it.tag to it.defaultValue }
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        activeFontFile = rawFile,
-                        metadata = inspected,
-                        axisValues = defaults,
-                        selectedPreset = null,
-                        customExportName = "${inspected.familyName} Custom",
-                        statusMessage = "Loaded native variable font (${inspected.axes.size} axes)"
-                    )
-                }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        loadingMessage = "Static font detected (${inspected.glyphCount} glyphs). Synthesizing 6-axis Dynamic Variable Font..."
-                    )
-                }
-                val vfFile = File(rawFile.parentFile, "synthesized_vf.ttf")
-                val synthResult = PythonFontBridge.convertStaticToVariable(rawFile, vfFile)
-                synthResult.fold(
-                    onSuccess = { vfMeta ->
-                        val defaults = vfMeta.axes.associate { it.tag to it.defaultValue }
+            val ctx = getApplication<Application>()
+            val result = FontLibraryStore.importSingleFontUri(ctx, uri)
+            result.fold(
+                onSuccess = { entry ->
+                    val updatedList = FontLibraryStore.loadAvailableFonts(ctx)
+                    _uiState.update { it.copy(availableFonts = updatedList) }
+                    if (openInStudio) {
+                        loadFontFileIntoStudio(File(entry.filePath), entry.displayName, null)
+                    } else {
                         _uiState.update {
-                            it.copy(
-                                isLoading = false,
-                                activeFontFile = vfFile,
-                                metadata = vfMeta,
-                                axisValues = defaults,
-                                selectedPreset = null,
-                                customExportName = "${vfMeta.familyName} Flex",
-                                statusMessage = "Synthesized 6-axis Dynamic Variable Font from static source!"
-                            )
-                        }
-                    },
-                    onFailure = { err ->
-                        _uiState.update {
-                            it.copy(
-                                isLoading = false,
-                                errorMessage = err.message ?: "Variable font synthesis failed"
-                            )
+                            it.copy(isLoading = false, statusMessage = "Added ${entry.displayName}")
                         }
                     }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "Import failed")
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Batch-imports all .ttf/.otf files from a user-selected folder into Available.
+     */
+    fun addFontsFromFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    loadingMessage = "Scanning folder for .ttf / .otf fonts...",
+                    errorMessage = null,
+                    statusMessage = null
                 )
             }
+            val ctx = getApplication<Application>()
+            val result = FontLibraryStore.importFolderTreeUri(ctx, treeUri)
+            result.fold(
+                onSuccess = { added ->
+                    val updatedList = FontLibraryStore.loadAvailableFonts(ctx)
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            availableFonts = updatedList,
+                            statusMessage = "Loaded ${added.size} font(s) into Available"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "Folder scan failed")
+                    }
+                }
+            )
+        }
+    }
+
+    fun openAvailableFontInStudio(entry: AvailableFontEntry) {
+        viewModelScope.launch {
+            loadFontFileIntoStudio(File(entry.filePath), entry.displayName, null)
+        }
+    }
+
+    fun deleteAvailableFont(entry: AvailableFontEntry) {
+        viewModelScope.launch {
+            val remaining = FontLibraryStore.deleteAvailableFont(getApplication(), entry)
+            _uiState.update {
+                it.copy(availableFonts = remaining, statusMessage = "Removed ${entry.displayName}")
+            }
+        }
+    }
+
+    /**
+     * Re-applies a previously customized font from the Installed tab immediately via Root.
+     */
+    fun applyInstalledFontNow(entry: InstalledFontEntry) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    loadingMessage = "Applying ${entry.displayName} system-wide...",
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            }
+            val ctx = getApplication<Application>()
+            val reg = File(entry.regularPath)
+            val bold = File(entry.boldPath).takeIf { it.exists() } ?: reg
+            val res = RootOneUiFontApplier.applySystemWideRoot(ctx, reg, bold, entry.displayName)
+            res.fold(
+                onSuccess = { msg ->
+                    val active = RootOneUiFontApplier.readActiveSystemFont()
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            hasRoot = true,
+                            activeSystemFont = active,
+                            statusMessage = msg
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+                }
+            )
+        }
+    }
+
+    /**
+     * Re-opens a previously customized font in Studio with its saved variable source & axis sliders.
+     */
+    fun editInstalledFontInStudio(entry: InstalledFontEntry) {
+        viewModelScope.launch {
+            val vfFile = entry.sourceVfPath?.let { File(it) }?.takeIf { it.exists() }
+                ?: File(entry.regularPath)
+            loadFontFileIntoStudio(
+                rawFile = vfFile,
+                suggestedExportName = entry.displayName,
+                savedAxisValues = entry.axisValues.ifEmpty { null }
+            )
+        }
+    }
+
+    fun deleteInstalledFont(entry: InstalledFontEntry) {
+        viewModelScope.launch {
+            val remaining = FontLibraryStore.deleteInstalledFont(getApplication(), entry)
+            _uiState.update {
+                it.copy(installedFonts = remaining, statusMessage = "Deleted ${entry.displayName}")
+            }
+        }
+    }
+
+    private suspend fun loadFontFileIntoStudio(
+        rawFile: File,
+        suggestedExportName: String?,
+        savedAxisValues: Map<String, Float>?
+    ) {
+        _uiState.update {
+            it.copy(
+                isLoading = true,
+                loadingMessage = "Inspecting font...",
+                errorMessage = null,
+                statusMessage = null
+            )
+        }
+
+        val inspectResult = PythonFontBridge.inspectFont(rawFile)
+        val inspected = inspectResult.getOrElse { err ->
+            _uiState.update {
+                it.copy(isLoading = false, errorMessage = err.message ?: "Invalid font file")
+            }
+            return
+        }
+
+        if (inspected.isVariable && inspected.axes.isNotEmpty()) {
+            val initialValues = inspected.axes.associate { axis ->
+                val saved = savedAxisValues?.get(axis.tag)?.coerceIn(axis.min, axis.max)
+                axis.tag to (saved ?: axis.defaultValue)
+            }
+            _uiState.update {
+                it.copy(
+                    selectedTab = AppTab.STUDIO,
+                    isLoading = false,
+                    activeFontFile = rawFile,
+                    metadata = inspected,
+                    axisValues = initialValues,
+                    selectedPreset = null,
+                    customExportName = suggestedExportName ?: "${inspected.familyName} Custom",
+                    statusMessage = "Loaded variable font (${inspected.axes.size} axes)"
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    loadingMessage = "Static font (${inspected.glyphCount} glyphs). Synthesizing 6-axis Dynamic Variable Font..."
+                )
+            }
+            val ctx = getApplication<Application>()
+            val workDir = File(ctx.filesDir, "fonts").apply { mkdirs() }
+            val vfFile = File(workDir, "synthesized_vf.ttf")
+            val synthResult = PythonFontBridge.convertStaticToVariable(rawFile, vfFile)
+            synthResult.fold(
+                onSuccess = { vfMeta ->
+                    val initialValues = vfMeta.axes.associate { axis ->
+                        val saved = savedAxisValues?.get(axis.tag)?.coerceIn(axis.min, axis.max)
+                        axis.tag to (saved ?: axis.defaultValue)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            selectedTab = AppTab.STUDIO,
+                            isLoading = false,
+                            activeFontFile = vfFile,
+                            metadata = vfMeta,
+                            axisValues = initialValues,
+                            selectedPreset = null,
+                            customExportName = suggestedExportName ?: "${vfMeta.familyName} Flex",
+                            statusMessage = "Synthesized 6-axis Dynamic Variable Font!"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = err.message ?: "Variable font synthesis failed"
+                        )
+                    }
+                }
+            )
         }
     }
 
@@ -217,10 +400,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Primary One UI 9 Root apply flow (matches SamFonts 4.3.4):
-     * 1. Bakes Regular (DroidSans.ttf) & Bold (DroidSans-Bold.ttf)
-     * 2. Installs FlipFont APK via root, writes /data/app_fonts/0/<slug>/ + sans.loc
-     * 3. Updates Settings.Global flip_font_style / font_style_index for instant live refresh
+     * Bakes Regular & Bold, saves to Installed library, and applies system-wide on One UI 9 via Root.
      */
     fun applySystemWideRoot() {
         val state = _uiState.value
@@ -236,9 +416,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     statusMessage = null
                 )
             }
-            val context = getApplication<Application>()
-            val regFile = File(context.cacheDir, "DroidSans.ttf")
-            val boldFile = File(context.cacheDir, "DroidSans-Bold.ttf")
+            val ctx = getApplication<Application>()
+            val regFile = File(ctx.cacheDir, "DroidSans.ttf")
+            val boldFile = File(ctx.cacheDir, "DroidSans-Bold.ttf")
 
             val pairResult = PythonFontBridge.exportOneUiPair(
                 variableFontFile = vfFile,
@@ -253,18 +433,46 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
+            // Save to persistent Installed library so it always shows on the Installed tab
+            FontLibraryStore.saveCustomizedFontToInstalled(
+                context = ctx,
+                displayName = exportName,
+                regularSrc = reg,
+                boldSrc = bold,
+                sourceVfSrc = vfFile,
+                axisValues = state.axisValues
+            )
+
             val applyResult = RootOneUiFontApplier.applySystemWideRoot(
-                context = context,
+                context = ctx,
                 regularTtf = reg,
                 boldTtf = bold,
                 displayName = exportName
             )
+            val updatedInstalled = FontLibraryStore.loadInstalledFonts(ctx)
+            val active = RootOneUiFontApplier.readActiveSystemFont()
+
             applyResult.fold(
                 onSuccess = { msg ->
-                    _uiState.update { it.copy(isLoading = false, hasRoot = true, statusMessage = msg) }
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            hasRoot = true,
+                            activeSystemFont = active,
+                            installedFonts = updatedInstalled,
+                            selectedTab = AppTab.INSTALLED,
+                            statusMessage = msg
+                        )
+                    }
                 },
                 onFailure = { err ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            installedFonts = updatedInstalled,
+                            errorMessage = err.message
+                        )
+                    }
                 }
             )
         }
@@ -275,15 +483,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isLoading = true,
-                    loadingMessage = "Resetting One UI to default system font...",
+                    loadingMessage = "Resetting One UI to Default system font...",
                     errorMessage = null,
                     statusMessage = null
                 )
             }
-            val res = RootOneUiFontApplier.resetToDefaultRoot(getApplication())
+            val ctx = getApplication<Application>()
+            val res = RootOneUiFontApplier.resetToDefaultRoot(ctx)
+            val active = RootOneUiFontApplier.readActiveSystemFont()
             res.fold(
                 onSuccess = { msg ->
-                    _uiState.update { it.copy(isLoading = false, statusMessage = msg) }
+                    _uiState.update {
+                        it.copy(isLoading = false, activeSystemFont = active, statusMessage = msg)
+                    }
                 },
                 onFailure = { err ->
                     _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
@@ -365,19 +577,41 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
+            FontLibraryStore.saveCustomizedFontToInstalled(
+                context = context,
+                displayName = exportName,
+                regularSrc = reg,
+                boldSrc = bold,
+                sourceVfSrc = vfFile,
+                axisValues = state.axisValues
+            )
+
             val apkResult = FlipFontApkBuilder.buildSignedFlipFontApk(context, reg, bold, exportName)
             val built = apkResult.getOrElse { err ->
                 _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
                 return@launch
             }
 
+            val updatedInstalled = FontLibraryStore.loadInstalledFonts(context)
             val installResult = FontInstaller.installFlipFontApk(context, built.apkFile)
             installResult.fold(
                 onSuccess = { msg ->
-                    _uiState.update { it.copy(isLoading = false, statusMessage = msg) }
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            installedFonts = updatedInstalled,
+                            statusMessage = msg
+                        )
+                    }
                 },
                 onFailure = { err ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            installedFonts = updatedInstalled,
+                            errorMessage = err.message
+                        )
+                    }
                 }
             )
         }
@@ -389,16 +623,5 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearMessages() {
         _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
-    }
-
-    private fun resolveFileName(context: Context, uri: Uri): String? {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) return cursor.getString(idx)
-                }
-            }
-        return uri.lastPathSegment
     }
 }
