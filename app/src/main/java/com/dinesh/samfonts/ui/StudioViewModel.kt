@@ -34,7 +34,7 @@ data class StudioUiState(
     val metadata: FontMetadata? = null,
     val axisValues: Map<String, Float> = emptyMap(),
     val selectedPreset: String? = null,
-    val previewSampleText: String = "That Josh Guy",
+    val previewSampleText: String = "Dinesh Babu Nirvana",
     val exportMode: ExportMode = ExportMode.RECALIBRATED_VARIABLE,
     val customExportName: String = "",
     val statusMessage: String? = null,
