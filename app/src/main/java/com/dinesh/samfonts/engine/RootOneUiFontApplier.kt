@@ -3,6 +3,7 @@ package com.dinesh.samfonts.engine
 import android.content.Context
 import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -35,9 +36,6 @@ object RootOneUiFontApplier {
         }
     }
 
-    /**
-     * Reads /data/app_fonts/0/sans.loc via root to show the exact currently active One UI font.
-     */
     suspend fun readActiveSystemFont(): ActiveSystemFont = withContext(Dispatchers.IO) {
         try {
             val (code, out) = execRoot("cat \"$SANS_LOC_FILE\" 2>/dev/null || echo 'default#default'")
@@ -70,10 +68,12 @@ object RootOneUiFontApplier {
             }
 
             val cleanName = displayName.trim().ifEmpty { "SamFonts Custom" }
-            val slug = cleanName.lowercase(Locale.US)
+            val baseSlug = cleanName.lowercase(Locale.US)
                 .replace(Regex("[^a-z0-9]"), "")
-                .take(18)
+                .take(14)
                 .ifEmpty { "samfont" }
+            // Unique timestamped folder forces One UI / Skia to bust any cached Typeface for the same font name
+            val uniqueSlug = "${baseSlug}_${System.currentTimeMillis() % 100000}"
 
             // 1. Build & silently install FlipFont APK so One UI FontManager indexes it
             val apkBuild = FlipFontApkBuilder.buildSignedFlipFontApk(
@@ -86,12 +86,13 @@ object RootOneUiFontApplier {
             val installedPkg = apkResult.packageName
             execRoot("pm install -r \"${apkResult.apkFile.absolutePath}\"")
 
-            // 2. Write DroidSans.ttf and DroidSans-Bold.ttf to /data/app_fonts/0/<slug>/
-            val targetDir = "$APP_FONTS_DIR/$slug"
+            // 2. Clean old versions of this font dir and write DroidSans.ttf + DroidSans-Bold.ttf
+            val targetDir = "$APP_FONTS_DIR/$uniqueSlug"
             val locContent = "$targetDir#$cleanName"
             val escapedLoc = locContent.replace("'", "'\\''")
 
             val writeCmd = buildString {
+                append("rm -rf \"$APP_FONTS_DIR/${baseSlug}_\"* \"$APP_FONTS_DIR/$baseSlug\" && ")
                 append("mkdir -p \"$targetDir\" && ")
                 append("cp \"${regularTtf.absolutePath}\" \"$targetDir/DroidSans.ttf\" && ")
                 append("cp \"${boldTtf.absolutePath}\" \"$targetDir/DroidSans-Bold.ttf\" && ")
@@ -105,12 +106,25 @@ object RootOneUiFontApplier {
                 error("Failed writing /data/app_fonts/0: $writeOut")
             }
 
-            // 3. Resolve FlipFont index and update flip_font_style / font_style_index for live refresh
+            // 3. Resolve FlipFont index and force SettingsObserver notification even if index didn't change
             val fontIndex = resolveFlipFontIndex(context, installedPkg)
             execRoot("pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS")
+
+            val (_, currentStyleStr) = execRoot("settings get global flip_font_style")
+            val currentStyle = currentStyleStr.toIntOrNull() ?: -1
+            if (currentStyle == fontIndex) {
+                // Toggle away briefly so One UI 9 fires a live font reload for the updated .ttf files
+                val bounce = if (fontIndex == 0) 1 else 0
+                execRoot("settings put global flip_font_style $bounce")
+                try {
+                    Settings.Global.putInt(context.contentResolver, "flip_font_style", bounce)
+                } catch (_: Exception) {
+                }
+                delay(150)
+            }
+
             execRoot("settings put global flip_font_style $fontIndex")
             execRoot("settings put global font_style_index $fontIndex")
-
             try {
                 Settings.Global.putInt(context.contentResolver, "flip_font_style", fontIndex)
                 Settings.Global.putInt(context.contentResolver, "font_style_index", fontIndex)

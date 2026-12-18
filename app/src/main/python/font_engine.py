@@ -677,9 +677,19 @@ def _export_single(
         updateFontNames=False,
     )
 
-    if "OS/2" in result_tt and "wght" in axis_values:
-        w_int = int(round(max(100.0, min(900.0, float(axis_values["wght"])))))
-        result_tt["OS/2"].usWeightClass = w_int
+    # Always advertise standard 400 (Regular) / 700 (Bold) in OS/2 so Android/One UI Minikin
+    # renders the exact baked glyph outlines without synthetic faux-bolding or weight fallback.
+    if "OS/2" in result_tt:
+        result_tt["OS/2"].usWeightClass = 700 if subfamily == "Bold" else 400
+        if subfamily == "Bold":
+            result_tt["OS/2"].fsSelection = (result_tt["OS/2"].fsSelection & ~0x0040) | 0x0020
+        else:
+            result_tt["OS/2"].fsSelection = (result_tt["OS/2"].fsSelection & ~0x0020) | 0x0040
+    if "head" in result_tt:
+        if subfamily == "Bold":
+            result_tt["head"].macStyle |= 0x01
+        else:
+            result_tt["head"].macStyle &= ~0x01
 
     _rewrite_font_names(result_tt, font_name, subfamily)
     result_tt.save(output_path)
@@ -722,13 +732,15 @@ def export_oneui_pair(
         # 1. Regular (DroidSans.ttf)
         _export_single(tt, regular_out, axis_values, mode, font_name, "Regular")
 
-        # 2. Bold (DroidSans-Bold.ttf) -> shift wght +300 (clamped to axis max)
+        # 2. Bold (DroidSans-Bold.ttf):
+        #    - In "static" mode: lock Bold to the EXACT user-selected weight so weight=200 stays 200 everywhere.
+        #    - In "variable" mode: shift Bold default +260 above user's baseline for natural One UI hierarchy.
         bold_values = dict(axis_values)
-        if "fvar" in tt:
+        if mode == "variable" and "fvar" in tt:
             wght_axis = next((a for a in tt["fvar"].axes if a.axisTag == "wght"), None)
             if wght_axis is not None:
                 base_w = float(axis_values.get("wght", wght_axis.defaultValue))
-                bold_w = min(float(wght_axis.maxValue), max(600.0, base_w + 260.0))
+                bold_w = min(float(wght_axis.maxValue), max(550.0, base_w + 260.0))
                 bold_values["wght"] = bold_w
         _export_single(tt, bold_out, bold_values, mode, font_name, "Bold")
 

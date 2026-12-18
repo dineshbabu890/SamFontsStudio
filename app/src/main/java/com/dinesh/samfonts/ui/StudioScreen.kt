@@ -415,7 +415,7 @@ fun StudioScreen(viewModel: StudioViewModel) {
                 ) {
                     Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Apply System-Wide Now (One UI 9 Root)", fontWeight = FontWeight.SemiBold)
+                    Text("Apply System-Wide (Root)", fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
 
                 Spacer(Modifier.height(10.dp))
