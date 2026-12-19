@@ -60,7 +60,9 @@ object RootOneUiFontApplier {
         context: Context,
         regularTtf: File,
         boldTtf: File,
-        displayName: String
+        displayName: String,
+        restartUserApps: Boolean = false,
+        restartOneUiHome: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             if (!hasRoot()) {
@@ -131,8 +133,48 @@ object RootOneUiFontApplier {
             } catch (_: Exception) {
             }
 
-            "Applied \"$cleanName\" system-wide via Root!"
+            val extras = mutableListOf<String>()
+            if (restartUserApps) {
+                restartUserAppsInternal(context.packageName)
+                extras.add("restarted user apps")
+            }
+            if (restartOneUiHome) {
+                restartOneUiHomeInternal()
+                extras.add("restarted One UI Home")
+            }
+
+            if (extras.isEmpty()) {
+                "Applied \"$cleanName\" system-wide via Root!"
+            } else {
+                "Applied \"$cleanName\" (${extras.joinToString(" & ")})!"
+            }
         }
+    }
+
+    suspend fun restartUserApps(context: Context): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!hasRoot()) error("Root (su) not available.")
+            restartUserAppsInternal(context.packageName)
+            "Restarted 3rd-party user apps to refresh fonts."
+        }
+    }
+
+    suspend fun restartOneUiHome(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!hasRoot()) error("Root (su) not available.")
+            restartOneUiHomeInternal()
+            "Restarted One UI Home launcher."
+        }
+    }
+
+    private fun restartUserAppsInternal(selfPkg: String) {
+        val cmd = "for pkg in \$(pm list packages -3 | cut -d: -f2); do " +
+            "case \"\$pkg\" in $selfPkg|com.termux*) ;; *) am force-stop \"\$pkg\" ;; esac; done"
+        execRoot(cmd)
+    }
+
+    private fun restartOneUiHomeInternal() {
+        execRoot("am force-stop com.sec.android.app.launcher")
     }
 
     suspend fun resetToDefaultRoot(context: Context): Result<String> = withContext(Dispatchers.IO) {

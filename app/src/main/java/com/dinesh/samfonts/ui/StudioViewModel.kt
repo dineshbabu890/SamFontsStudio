@@ -15,10 +15,12 @@ import com.dinesh.samfonts.engine.PythonFontBridge
 import com.dinesh.samfonts.engine.RootOneUiFontApplier
 import com.dinesh.samfonts.model.AppTab
 import com.dinesh.samfonts.model.AvailableFontEntry
+import com.dinesh.samfonts.model.CustomPreset
 import com.dinesh.samfonts.model.DefaultStylePresets
 import com.dinesh.samfonts.model.ExportMode
 import com.dinesh.samfonts.model.FontMetadata
 import com.dinesh.samfonts.model.InstalledFontEntry
+import com.dinesh.samfonts.model.PreviewMode
 import com.dinesh.samfonts.model.StylePreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,21 +40,33 @@ data class StudioUiState(
     val activeSystemFont: ActiveSystemFont = ActiveSystemFont("Default", true, null),
     val installedFonts: List<InstalledFontEntry> = emptyList(),
     val availableFonts: List<AvailableFontEntry> = emptyList(),
+    val customPresets: List<CustomPreset> = emptyList(),
     // Active Studio state
     val activeFontFile: File? = null,
     val metadata: FontMetadata? = null,
     val axisValues: Map<String, Float> = emptyMap(),
     val selectedPreset: String? = null,
+    val previewMode: PreviewMode = PreviewMode.PLAYGROUND,
     val previewSampleText: String = "Dinesh Babu Nirvana",
+    // Universal typography tuning (applies to both static-synthesized and native variable fonts)
+    val fontScalePct: Float = 100f,
+    val lineHeightPct: Float = 100f,
+    val extraTracking: Float = 0f,
+    // Apply sheet options
     val exportMode: ExportMode = ExportMode.RECALIBRATED_VARIABLE,
+    val customBoldWeight: Float = 660f,
+    val boldWeightManuallySet: Boolean = false,
+    val restartUserAppsAfterApply: Boolean = false,
+    val restartOneUiHomeAfterApply: Boolean = false,
     val customExportName: String = "",
     val statusMessage: String? = null,
     val errorMessage: String? = null
 ) {
-    fun buildVariationSettings(): String {
+    fun buildVariationSettings(overrides: Map<String, Float> = emptyMap()): String {
         val meta = metadata ?: return ""
         return meta.axes.joinToString(", ") { axis ->
-            val v = axisValues[axis.tag] ?: axis.defaultValue
+            val v = (overrides[axis.tag] ?: axisValues[axis.tag] ?: axis.defaultValue)
+                .coerceIn(axis.min, axis.max)
             val formatted = if (axis.max - axis.min <= 2f) {
                 String.format(Locale.US, "%.2f", v)
             } else {
@@ -65,7 +79,19 @@ data class StudioUiState(
     fun buildCssSnippet(): String {
         val settings = buildVariationSettings()
         val family = metadata?.familyName ?: "CustomFont"
-        return "font-family: '$family', sans-serif;\nfont-variation-settings: $settings;"
+        return buildString {
+            append("font-family: '$family', sans-serif;\n")
+            append("font-variation-settings: $settings;")
+            if (kotlin.math.abs(fontScalePct - 100f) >= 0.5f) {
+                append("\nfont-size: ${String.format(Locale.US, "%.0f", fontScalePct)}%;")
+            }
+            if (kotlin.math.abs(lineHeightPct - 100f) >= 0.5f) {
+                append("\nline-height: ${String.format(Locale.US, "%.2f", lineHeightPct / 100f)};")
+            }
+            if (kotlin.math.abs(extraTracking) >= 0.5f) {
+                append("\nletter-spacing: ${String.format(Locale.US, "%.3fem", extraTracking / 1000f)};")
+            }
+        }
     }
 }
 
@@ -91,12 +117,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             val installed = FontLibraryStore.loadInstalledFonts(ctx)
             val available = FontLibraryStore.loadAvailableFonts(ctx)
+            val savedPresets = FontLibraryStore.loadCustomPresets(ctx)
             _uiState.update {
                 it.copy(
                     hasRoot = rootAvailable,
                     activeSystemFont = activeFont,
                     installedFonts = installed,
-                    availableFonts = available
+                    availableFonts = available,
+                    customPresets = savedPresets
                 )
             }
         }
@@ -118,6 +146,120 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun setPreviewMode(mode: PreviewMode) {
+        _uiState.update { it.copy(previewMode = mode) }
+    }
+
+    fun updateFontScalePct(pct: Float) {
+        _uiState.update {
+            it.copy(
+                fontScalePct = pct.coerceIn(85f, 115f),
+                selectedPreset = null
+            )
+        }
+    }
+
+    fun updateLineHeightPct(pct: Float) {
+        _uiState.update {
+            it.copy(
+                lineHeightPct = pct.coerceIn(80f, 140f),
+                selectedPreset = null
+            )
+        }
+    }
+
+    fun updateExtraTracking(tracking: Float) {
+        _uiState.update {
+            it.copy(
+                extraTracking = tracking.coerceIn(-60f, 120f),
+                selectedPreset = null
+            )
+        }
+    }
+
+    fun updateCustomBoldWeight(weight: Float) {
+        _uiState.update { state ->
+            val wghtAxis = state.metadata?.axes?.firstOrNull { it.tag == "wght" }
+            val minW = wghtAxis?.min ?: 100f
+            val maxW = wghtAxis?.max ?: 900f
+            state.copy(
+                customBoldWeight = weight.coerceIn(minW, maxW),
+                boldWeightManuallySet = true
+            )
+        }
+    }
+
+    fun setRestartUserAppsAfterApply(enabled: Boolean) {
+        _uiState.update { it.copy(restartUserAppsAfterApply = enabled) }
+    }
+
+    fun setRestartOneUiHomeAfterApply(enabled: Boolean) {
+        _uiState.update { it.copy(restartOneUiHomeAfterApply = enabled) }
+    }
+
+    fun saveCurrentAsCustomPreset(label: String) {
+        val state = _uiState.value
+        if (state.metadata == null) return
+        viewModelScope.launch {
+            val updated = FontLibraryStore.saveCustomPreset(
+                context = getApplication(),
+                label = label,
+                axisValues = state.axisValues,
+                fontScalePct = state.fontScalePct,
+                lineHeightPct = state.lineHeightPct,
+                extraTracking = state.extraTracking
+            )
+            _uiState.update {
+                it.copy(
+                    customPresets = updated,
+                    selectedPreset = label.trim().ifEmpty { "My Preset" },
+                    statusMessage = "Saved preset \"${label.trim().ifEmpty { "My Preset" }}\""
+                )
+            }
+        }
+    }
+
+    fun applyCustomPreset(preset: CustomPreset) {
+        _uiState.update { state ->
+            val meta = state.metadata ?: return@update state
+            val next = state.axisValues.toMutableMap()
+            for (axis in meta.axes) {
+                val presetVal = preset.values[axis.tag]
+                if (presetVal != null) {
+                    next[axis.tag] = presetVal.coerceIn(axis.min, axis.max)
+                }
+            }
+            val wghtAxis = meta.axes.firstOrNull { it.tag == "wght" }
+            val nextBold = if (!state.boldWeightManuallySet && wghtAxis != null) {
+                val regW = next["wght"] ?: wghtAxis.defaultValue
+                (regW + 260f).coerceIn(wghtAxis.min, wghtAxis.max)
+            } else {
+                state.customBoldWeight
+            }
+            state.copy(
+                axisValues = next,
+                fontScalePct = preset.fontScalePct.coerceIn(85f, 115f),
+                lineHeightPct = preset.lineHeightPct.coerceIn(80f, 140f),
+                extraTracking = preset.extraTracking.coerceIn(-60f, 120f),
+                customBoldWeight = nextBold,
+                selectedPreset = preset.label
+            )
+        }
+    }
+
+    fun deleteCustomPreset(preset: CustomPreset) {
+        viewModelScope.launch {
+            val remaining = FontLibraryStore.deleteCustomPreset(getApplication(), preset.id)
+            _uiState.update {
+                it.copy(
+                    customPresets = remaining,
+                    selectedPreset = if (it.selectedPreset == preset.label) null else it.selectedPreset,
+                    statusMessage = "Deleted preset \"${preset.label}\""
+                )
+            }
+        }
     }
 
     /**
@@ -209,7 +351,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * Re-applies a previously customized font from the Installed tab immediately via Root.
      */
-    fun applyInstalledFontNow(entry: InstalledFontEntry) {
+    fun applyInstalledFontNow(
+        entry: InstalledFontEntry,
+        restartUserApps: Boolean = false,
+        restartOneUiHome: Boolean = false
+    ) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -222,7 +368,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val ctx = getApplication<Application>()
             val reg = File(entry.regularPath)
             val bold = File(entry.boldPath).takeIf { it.exists() } ?: reg
-            val res = RootOneUiFontApplier.applySystemWideRoot(ctx, reg, bold, entry.displayName)
+            val res = RootOneUiFontApplier.applySystemWideRoot(
+                context = ctx,
+                regularTtf = reg,
+                boldTtf = bold,
+                displayName = entry.displayName,
+                restartUserApps = restartUserApps,
+                restartOneUiHome = restartOneUiHome
+            )
             res.fold(
                 onSuccess = { msg ->
                     val active = RootOneUiFontApplier.readActiveSystemFont()
@@ -243,7 +396,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Re-opens a previously customized font in Studio with its saved variable source & axis sliders.
+     * Re-opens a previously customized font in Studio with its saved variable source, axis sliders & tuning.
      */
     fun editInstalledFontInStudio(entry: InstalledFontEntry) {
         viewModelScope.launch {
@@ -252,7 +405,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             loadFontFileIntoStudio(
                 rawFile = vfFile,
                 suggestedExportName = entry.displayName,
-                savedAxisValues = entry.axisValues.ifEmpty { null }
+                savedAxisValues = entry.axisValues.ifEmpty { null },
+                savedFontScalePct = entry.fontScalePct,
+                savedLineHeightPct = entry.lineHeightPct,
+                savedExtraTracking = entry.extraTracking,
+                savedBoldWeight = entry.boldWeight
             )
         }
     }
@@ -269,7 +426,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun loadFontFileIntoStudio(
         rawFile: File,
         suggestedExportName: String?,
-        savedAxisValues: Map<String, Float>?
+        savedAxisValues: Map<String, Float>?,
+        savedFontScalePct: Float = 100f,
+        savedLineHeightPct: Float = 100f,
+        savedExtraTracking: Float = 0f,
+        savedBoldWeight: Float = -1f
     ) {
         _uiState.update {
             it.copy(
@@ -293,6 +454,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val saved = savedAxisValues?.get(axis.tag)?.coerceIn(axis.min, axis.max)
                 axis.tag to (saved ?: axis.defaultValue)
             }
+            val wghtAxis = inspected.axes.firstOrNull { it.tag == "wght" }
+            val regW = initialValues["wght"] ?: wghtAxis?.defaultValue ?: 400f
+            val initBold = if (savedBoldWeight > 0f && wghtAxis != null) {
+                savedBoldWeight.coerceIn(wghtAxis.min, wghtAxis.max)
+            } else if (wghtAxis != null) {
+                (regW + 260f).coerceIn(wghtAxis.min, wghtAxis.max)
+            } else {
+                700f
+            }
             _uiState.update {
                 it.copy(
                     selectedTab = AppTab.STUDIO,
@@ -300,6 +470,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     activeFontFile = rawFile,
                     metadata = inspected,
                     axisValues = initialValues,
+                    fontScalePct = savedFontScalePct.coerceIn(85f, 115f),
+                    lineHeightPct = savedLineHeightPct.coerceIn(80f, 140f),
+                    extraTracking = savedExtraTracking.coerceIn(-60f, 120f),
+                    customBoldWeight = initBold,
+                    boldWeightManuallySet = savedBoldWeight > 0f,
                     selectedPreset = null,
                     customExportName = suggestedExportName ?: "${inspected.familyName} Custom",
                     statusMessage = "Loaded variable font (${inspected.axes.size} axes)"
@@ -308,7 +483,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             _uiState.update {
                 it.copy(
-                    loadingMessage = "Static font (${inspected.glyphCount} glyphs). Synthesizing 6-axis Dynamic Variable Font..."
+                    loadingMessage = "Static font (${inspected.glyphCount} glyphs). Synthesizing 8-axis Dynamic Variable Font..."
                 )
             }
             val ctx = getApplication<Application>()
@@ -321,6 +496,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         val saved = savedAxisValues?.get(axis.tag)?.coerceIn(axis.min, axis.max)
                         axis.tag to (saved ?: axis.defaultValue)
                     }
+                    val wghtAxis = vfMeta.axes.firstOrNull { it.tag == "wght" }
+                    val regW = initialValues["wght"] ?: wghtAxis?.defaultValue ?: 400f
+                    val initBold = if (savedBoldWeight > 0f && wghtAxis != null) {
+                        savedBoldWeight.coerceIn(wghtAxis.min, wghtAxis.max)
+                    } else if (wghtAxis != null) {
+                        (regW + 260f).coerceIn(wghtAxis.min, wghtAxis.max)
+                    } else {
+                        700f
+                    }
+                    val cmapNote = if (vfMeta.cmapFixed) " (Unicode cmap auto-repaired)" else ""
                     _uiState.update {
                         it.copy(
                             selectedTab = AppTab.STUDIO,
@@ -328,9 +513,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             activeFontFile = vfFile,
                             metadata = vfMeta,
                             axisValues = initialValues,
+                            fontScalePct = savedFontScalePct.coerceIn(85f, 115f),
+                            lineHeightPct = savedLineHeightPct.coerceIn(80f, 140f),
+                            extraTracking = savedExtraTracking.coerceIn(-60f, 120f),
+                            customBoldWeight = initBold,
+                            boldWeightManuallySet = savedBoldWeight > 0f,
                             selectedPreset = null,
                             customExportName = suggestedExportName ?: "${vfMeta.familyName} Flex",
-                            statusMessage = "Synthesized 6-axis Dynamic Variable Font!"
+                            statusMessage = "Synthesized 8-axis Dynamic Variable Font$cmapNote!"
                         )
                     }
                 },
@@ -348,8 +538,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateAxis(tag: String, value: Float) {
         _uiState.update { state ->
+            val nextAxes = state.axisValues + (tag to value)
+            val nextBold = if (tag == "wght" && !state.boldWeightManuallySet) {
+                val wghtAxis = state.metadata?.axes?.firstOrNull { it.tag == "wght" }
+                val minW = wghtAxis?.min ?: 100f
+                val maxW = wghtAxis?.max ?: 900f
+                (value + 260f).coerceIn(minW, maxW)
+            } else {
+                state.customBoldWeight
+            }
             state.copy(
-                axisValues = state.axisValues + (tag to value),
+                axisValues = nextAxes,
+                customBoldWeight = nextBold,
                 selectedPreset = null
             )
         }
@@ -365,15 +565,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     next[axis.tag] = presetVal.coerceIn(axis.min, axis.max)
                 }
             }
-            state.copy(axisValues = next, selectedPreset = preset.label)
+            val wghtAxis = meta.axes.firstOrNull { it.tag == "wght" }
+            val nextBold = if (!state.boldWeightManuallySet && wghtAxis != null) {
+                val regW = next["wght"] ?: wghtAxis.defaultValue
+                (regW + 260f).coerceIn(wghtAxis.min, wghtAxis.max)
+            } else {
+                state.customBoldWeight
+            }
+            state.copy(
+                axisValues = next,
+                customBoldWeight = nextBold,
+                selectedPreset = preset.label
+            )
         }
     }
 
     fun resetAxes() {
         _uiState.update { state ->
             val meta = state.metadata ?: return@update state
+            val defaults = meta.axes.associate { it.tag to it.defaultValue }
+            val wghtAxis = meta.axes.firstOrNull { it.tag == "wght" }
+            val defaultBold = if (wghtAxis != null) {
+                (wghtAxis.defaultValue + 260f).coerceIn(wghtAxis.min, wghtAxis.max)
+            } else {
+                700f
+            }
             state.copy(
-                axisValues = meta.axes.associate { it.tag to it.defaultValue },
+                axisValues = defaults,
+                fontScalePct = 100f,
+                lineHeightPct = 100f,
+                extraTracking = 0f,
+                customBoldWeight = defaultBold,
+                boldWeightManuallySet = false,
                 selectedPreset = null
             )
         }
@@ -396,7 +619,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val css = _uiState.value.buildCssSnippet()
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("SamFonts CSS", css))
-        _uiState.update { it.copy(statusMessage = "Copied CSS font-variation-settings to clipboard") }
+        _uiState.update { it.copy(statusMessage = "Copied CSS font settings to clipboard") }
     }
 
     /**
@@ -406,6 +629,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val vfFile = state.activeFontFile ?: return
         val exportName = state.customExportName.ifBlank { state.metadata?.familyName ?: "SamFonts Custom" }
+        val effectiveBold = if (state.exportMode == ExportMode.RECALIBRATED_VARIABLE) {
+            state.customBoldWeight
+        } else {
+            -1f
+        }
 
         viewModelScope.launch {
             _uiState.update {
@@ -426,7 +654,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 boldOut = boldFile,
                 axisValues = state.axisValues,
                 mode = state.exportMode,
-                fontName = exportName
+                fontName = exportName,
+                boldWeight = effectiveBold,
+                fontScalePct = state.fontScalePct,
+                lineHeightPct = state.lineHeightPct,
+                extraTracking = state.extraTracking
             )
             val (reg, bold) = pairResult.getOrElse { err ->
                 _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
@@ -440,14 +672,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 regularSrc = reg,
                 boldSrc = bold,
                 sourceVfSrc = vfFile,
-                axisValues = state.axisValues
+                axisValues = state.axisValues,
+                fontScalePct = state.fontScalePct,
+                lineHeightPct = state.lineHeightPct,
+                extraTracking = state.extraTracking,
+                boldWeight = effectiveBold
             )
 
             val applyResult = RootOneUiFontApplier.applySystemWideRoot(
                 context = ctx,
                 regularTtf = reg,
                 boldTtf = bold,
-                displayName = exportName
+                displayName = exportName,
+                restartUserApps = state.restartUserAppsAfterApply,
+                restartOneUiHome = state.restartOneUiHomeAfterApply
             )
             val updatedInstalled = FontLibraryStore.loadInstalledFonts(ctx)
             val active = RootOneUiFontApplier.readActiveSystemFont()
@@ -525,7 +763,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 outputFile = tempOut,
                 axisValues = state.axisValues,
                 mode = state.exportMode,
-                fontName = exportName
+                fontName = exportName,
+                fontScalePct = state.fontScalePct,
+                lineHeightPct = state.lineHeightPct,
+                extraTracking = state.extraTracking
             )
             baked.fold(
                 onSuccess = { ttf ->
@@ -550,6 +791,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val vfFile = state.activeFontFile ?: return
         val exportName = state.customExportName.ifBlank { state.metadata?.familyName ?: "SamFonts Custom" }
+        val effectiveBold = if (state.exportMode == ExportMode.RECALIBRATED_VARIABLE) {
+            state.customBoldWeight
+        } else {
+            -1f
+        }
 
         viewModelScope.launch {
             _uiState.update {
@@ -570,7 +816,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 boldOut = boldFile,
                 axisValues = state.axisValues,
                 mode = state.exportMode,
-                fontName = exportName
+                fontName = exportName,
+                boldWeight = effectiveBold,
+                fontScalePct = state.fontScalePct,
+                lineHeightPct = state.lineHeightPct,
+                extraTracking = state.extraTracking
             )
             val (reg, bold) = pairResult.getOrElse { err ->
                 _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
@@ -583,7 +833,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 regularSrc = reg,
                 boldSrc = bold,
                 sourceVfSrc = vfFile,
-                axisValues = state.axisValues
+                axisValues = state.axisValues,
+                fontScalePct = state.fontScalePct,
+                lineHeightPct = state.lineHeightPct,
+                extraTracking = state.extraTracking,
+                boldWeight = effectiveBold
             )
 
             val apkResult = FlipFontApkBuilder.buildSignedFlipFontApk(context, reg, bold, exportName)

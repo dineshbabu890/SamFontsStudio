@@ -6,6 +6,11 @@ enum class AppTab(val label: String) {
     STUDIO("Studio")
 }
 
+enum class PreviewMode(val label: String) {
+    PLAYGROUND("Playground"),
+    ONE_UI_MOCKUP("One UI Mockup")
+}
+
 data class FontAxis(
     val tag: String,
     val name: String,
@@ -20,6 +25,7 @@ data class FontMetadata(
     val glyphCount: Int,
     val isVariable: Boolean,
     val wasSynthesized: Boolean,
+    val cmapFixed: Boolean = false,
     val axes: List<FontAxis>
 )
 
@@ -32,6 +38,10 @@ data class InstalledFontEntry(
     val boldPath: String,
     val sourceVfPath: String? = null,
     val axisValues: Map<String, Float> = emptyMap(),
+    val fontScalePct: Float = 100f,
+    val lineHeightPct: Float = 100f,
+    val extraTracking: Float = 0f,
+    val boldWeight: Float = -1f,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -48,11 +58,21 @@ data class StylePreset(
     val values: Map<String, Float>
 )
 
+data class CustomPreset(
+    val id: String,
+    val label: String,
+    val values: Map<String, Float>,
+    val fontScalePct: Float = 100f,
+    val lineHeightPct: Float = 100f,
+    val extraTracking: Float = 0f,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 enum class ExportMode(val apiValue: String, val title: String, val subtitle: String) {
     RECALIBRATED_VARIABLE(
         apiValue = "variable",
         title = "Recalibrated Variable Font",
-        subtitle = "Keeps One UI dynamic Light/Regular/Bold weights on top of your custom width, roundness, grade & slant"
+        subtitle = "Keeps One UI dynamic Light/Regular/Bold weights on top of your custom width, roundness, contrast, tracking, grade & slant"
     ),
     BAKED_STATIC(
         apiValue = "static",
@@ -71,7 +91,9 @@ object DefaultStylePresets {
                 "GRAD" to 0f,
                 "ital" to 0f,
                 "ROND" to 0f,
-                "opsz" to 18f
+                "opsz" to 18f,
+                "TRCK" to 0f,
+                "CNTR" to 0f
             )
         ),
         StylePreset(
@@ -82,7 +104,9 @@ object DefaultStylePresets {
                 "GRAD" to 25f,
                 "ital" to 0.85f,
                 "ROND" to 85f,
-                "opsz" to 36f
+                "opsz" to 36f,
+                "TRCK" to 15f,
+                "CNTR" to 10f
             )
         ),
         StylePreset(
@@ -93,7 +117,22 @@ object DefaultStylePresets {
                 "GRAD" to 10f,
                 "ital" to 0.75f,
                 "ROND" to 75f,
-                "opsz" to 24f
+                "opsz" to 24f,
+                "TRCK" to -10f,
+                "CNTR" to 0f
+            )
+        ),
+        StylePreset(
+            label = "Editorial contrast",
+            values = mapOf(
+                "wght" to 520f,
+                "wdth" to 98f,
+                "GRAD" to 10f,
+                "ital" to 0f,
+                "ROND" to 15f,
+                "opsz" to 48f,
+                "TRCK" to 20f,
+                "CNTR" to 65f
             )
         ),
         StylePreset(
@@ -104,7 +143,9 @@ object DefaultStylePresets {
                 "GRAD" to 15f,
                 "ital" to 0f,
                 "ROND" to 25f,
-                "opsz" to 120f
+                "opsz" to 120f,
+                "TRCK" to 10f,
+                "CNTR" to 20f
             )
         ),
         StylePreset(
@@ -115,7 +156,9 @@ object DefaultStylePresets {
                 "GRAD" to 40f,
                 "ital" to 0f,
                 "ROND" to 45f,
-                "opsz" to 18f
+                "opsz" to 18f,
+                "TRCK" to 0f,
+                "CNTR" to 0f
             )
         ),
         StylePreset(
@@ -126,7 +169,9 @@ object DefaultStylePresets {
                 "GRAD" to 20f,
                 "ital" to 0f,
                 "ROND" to 30f,
-                "opsz" to 14f
+                "opsz" to 14f,
+                "TRCK" to 0f,
+                "CNTR" to 0f
             )
         )
     )

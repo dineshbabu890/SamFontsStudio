@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.dinesh.samfonts.model.AvailableFontEntry
+import com.dinesh.samfonts.model.CustomPreset
 import com.dinesh.samfonts.model.InstalledFontEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,8 +17,9 @@ import java.util.UUID
 
 /**
  * Persistent on-device library for:
- * 1. Installed / previously customized fonts (Regular + Bold + source VF + saved axis values)
+ * 1. Installed / previously customized fonts (Regular + Bold + source VF + saved axis & tuning values)
  * 2. Available local fonts added from storage or batch-imported from a folder
+ * 3. Custom user-saved Studio presets
  */
 object FontLibraryStore {
 
@@ -35,6 +37,9 @@ object FontLibraryStore {
 
     private fun availableIndexFile(context: Context): File =
         File(libraryRoot(context), "available_fonts.json")
+
+    private fun customPresetsFile(context: Context): File =
+        File(libraryRoot(context), "custom_presets.json")
 
     suspend fun loadInstalledFonts(context: Context): List<InstalledFontEntry> =
         withContext(Dispatchers.IO) {
@@ -66,6 +71,10 @@ object FontLibraryStore {
                             boldPath = o.optString("boldPath", regPath),
                             sourceVfPath = o.optString("sourceVfPath", "").ifBlank { null },
                             axisValues = axesMap,
+                            fontScalePct = o.optDouble("fontScalePct", 100.0).toFloat(),
+                            lineHeightPct = o.optDouble("lineHeightPct", 100.0).toFloat(),
+                            extraTracking = o.optDouble("extraTracking", 0.0).toFloat(),
+                            boldWeight = o.optDouble("boldWeight", -1.0).toFloat(),
                             createdAt = o.optLong("createdAt", System.currentTimeMillis())
                         )
                     )
@@ -80,7 +89,11 @@ object FontLibraryStore {
         regularSrc: File,
         boldSrc: File,
         sourceVfSrc: File?,
-        axisValues: Map<String, Float>
+        axisValues: Map<String, Float>,
+        fontScalePct: Float = 100f,
+        lineHeightPct: Float = 100f,
+        extraTracking: Float = 0f,
+        boldWeight: Float = -1f
     ): InstalledFontEntry = withContext(Dispatchers.IO) {
         val cleanName = displayName.trim().ifEmpty { "SamFonts Custom" }
         val slug = cleanName.lowercase(Locale.US)
@@ -108,6 +121,10 @@ object FontLibraryStore {
             boldPath = boldDest.absolutePath,
             sourceVfPath = vfDest?.absolutePath,
             axisValues = axisValues,
+            fontScalePct = fontScalePct,
+            lineHeightPct = lineHeightPct,
+            extraTracking = extraTracking,
+            boldWeight = boldWeight,
             createdAt = System.currentTimeMillis()
         )
 
@@ -141,6 +158,10 @@ object FontLibraryStore {
                     put("boldPath", e.boldPath)
                     put("sourceVfPath", e.sourceVfPath ?: "")
                     put("axisValues", axesObj)
+                    put("fontScalePct", e.fontScalePct.toDouble())
+                    put("lineHeightPct", e.lineHeightPct.toDouble())
+                    put("extraTracking", e.extraTracking.toDouble())
+                    put("boldWeight", e.boldWeight.toDouble())
                     put("createdAt", e.createdAt)
                 }
             )
@@ -148,6 +169,99 @@ object FontLibraryStore {
         installedIndexFile(context).writeText(arr.toString(2))
     }
 
+    // ------------------------------------------------------------------------
+    // Custom Saved Studio Presets
+    // ------------------------------------------------------------------------
+    suspend fun loadCustomPresets(context: Context): List<CustomPreset> =
+        withContext(Dispatchers.IO) {
+            val file = customPresetsFile(context)
+            if (!file.exists()) return@withContext emptyList()
+            runCatching {
+                val arr = JSONArray(file.readText())
+                val out = mutableListOf<CustomPreset>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val axesMap = mutableMapOf<String, Float>()
+                    val axesObj = o.optJSONObject("values")
+                    if (axesObj != null) {
+                        val keys = axesObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            axesMap[k] = axesObj.optDouble(k, 0.0).toFloat()
+                        }
+                    }
+                    out.add(
+                        CustomPreset(
+                            id = o.getString("id"),
+                            label = o.getString("label"),
+                            values = axesMap,
+                            fontScalePct = o.optDouble("fontScalePct", 100.0).toFloat(),
+                            lineHeightPct = o.optDouble("lineHeightPct", 100.0).toFloat(),
+                            extraTracking = o.optDouble("extraTracking", 0.0).toFloat(),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+                out.sortedByDescending { it.createdAt }
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun saveCustomPreset(
+        context: Context,
+        label: String,
+        axisValues: Map<String, Float>,
+        fontScalePct: Float,
+        lineHeightPct: Float,
+        extraTracking: Float
+    ): List<CustomPreset> = withContext(Dispatchers.IO) {
+        val clean = label.trim().ifEmpty { "My Preset" }
+        val preset = CustomPreset(
+            id = UUID.randomUUID().toString().take(10),
+            label = clean,
+            values = axisValues,
+            fontScalePct = fontScalePct,
+            lineHeightPct = lineHeightPct,
+            extraTracking = extraTracking,
+            createdAt = System.currentTimeMillis()
+        )
+        val existing = loadCustomPresets(context).filterNot {
+            it.label.equals(clean, ignoreCase = true)
+        }
+        val updated = listOf(preset) + existing
+        writeCustomPresetsIndex(context, updated)
+        updated
+    }
+
+    suspend fun deleteCustomPreset(context: Context, presetId: String): List<CustomPreset> =
+        withContext(Dispatchers.IO) {
+            val remaining = loadCustomPresets(context).filterNot { it.id == presetId }
+            writeCustomPresetsIndex(context, remaining)
+            remaining
+        }
+
+    private fun writeCustomPresetsIndex(context: Context, list: List<CustomPreset>) {
+        val arr = JSONArray()
+        list.forEach { p ->
+            val valsObj = JSONObject()
+            p.values.forEach { (k, v) -> valsObj.put(k, v.toDouble()) }
+            arr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("label", p.label)
+                    put("values", valsObj)
+                    put("fontScalePct", p.fontScalePct.toDouble())
+                    put("lineHeightPct", p.lineHeightPct.toDouble())
+                    put("extraTracking", p.extraTracking.toDouble())
+                    put("createdAt", p.createdAt)
+                }
+            )
+        }
+        customPresetsFile(context).writeText(arr.toString(2))
+    }
+
+    // ------------------------------------------------------------------------
+    // Available Local Fonts
+    // ------------------------------------------------------------------------
     suspend fun loadAvailableFonts(context: Context): List<AvailableFontEntry> =
         withContext(Dispatchers.IO) {
             val file = availableIndexFile(context)

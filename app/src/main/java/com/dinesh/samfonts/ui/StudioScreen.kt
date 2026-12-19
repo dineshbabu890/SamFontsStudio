@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,6 +64,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -87,20 +91,26 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.dinesh.samfonts.model.AppTab
 import com.dinesh.samfonts.model.AvailableFontEntry
+import com.dinesh.samfonts.model.CustomPreset
 import com.dinesh.samfonts.model.ExportMode
 import com.dinesh.samfonts.model.FontAxis
 import com.dinesh.samfonts.model.InstalledFontEntry
+import com.dinesh.samfonts.model.PreviewMode
+import com.dinesh.samfonts.model.StylePreset
 import java.io.File
 import java.util.Locale
 
 private val AmoledBlack = Color(0xFF000000)
 private val OneUiCard = Color(0xFF141416)
+private val OneUiSubCard = Color(0xFF1B1B1F)
 private val OneUiChipBg = Color(0xFF232326)
 private val OneUiChipBorder = Color(0xFF34343A)
 private val OneUiDivider = Color(0xFF242428)
 private val OneUiBlue = Color(0xFF4285F4)
 private val SamFontsGreenBg = Color(0xFF1B5E3A)
 private val SamFontsGreenText = Color(0xFF8EF5B8)
+private val WhatsAppOutgoing = Color(0xFF134D37)
+private val WhatsAppIncoming = Color(0xFF222227)
 private val SystemPillBg = Color(0xFF2B2B30)
 private val ActivePillBg = Color(0xFF1E1E22)
 private val TextPrimary = Color(0xFFF5F5F7)
@@ -112,6 +122,8 @@ fun StudioScreen(viewModel: StudioViewModel) {
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+    var newPresetName by remember { mutableStateOf("") }
     var selectedInstalledAction by remember { mutableStateOf<InstalledFontEntry?>(null) }
 
     val singleFontPicker = rememberLauncherForActivityResult(
@@ -175,9 +187,19 @@ fun StudioScreen(viewModel: StudioViewModel) {
                     state = state,
                     presets = viewModel.presets,
                     onPickFont = { singleFontPicker.launch(arrayOf("*/*")) },
+                    onSelectPreviewMode = viewModel::setPreviewMode,
                     onUpdatePreviewText = viewModel::updatePreviewText,
                     onApplyPreset = viewModel::applyPreset,
+                    onApplyCustomPreset = viewModel::applyCustomPreset,
+                    onDeleteCustomPreset = viewModel::deleteCustomPreset,
+                    onOpenSavePreset = {
+                        newPresetName = ""
+                        showSavePresetDialog = true
+                    },
                     onUpdateAxis = viewModel::updateAxis,
+                    onUpdateFontScale = viewModel::updateFontScalePct,
+                    onUpdateLineHeight = viewModel::updateLineHeightPct,
+                    onUpdateExtraTracking = viewModel::updateExtraTracking,
                     onResetAxes = viewModel::resetAxes,
                     onCopyCss = viewModel::copyCssToClipboard,
                     onOpenExportSheet = { showExportSheet = true }
@@ -225,6 +247,59 @@ fun StudioScreen(viewModel: StudioViewModel) {
         }
     }
 
+    // Save Custom Preset Dialog
+    if (showSavePresetDialog) {
+        AlertDialog(
+            onDismissRequest = { showSavePresetDialog = false },
+            containerColor = OneUiCard,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Save Custom Preset", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column {
+                    Text(
+                        text = "Saves your current axes, scale, line height, and tracking so you can reuse them on any font.",
+                        fontSize = 13.sp,
+                        color = TextSecondary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = newPresetName,
+                        onValueChange = { newPresetName = it },
+                        label = { Text("Preset Name") },
+                        placeholder = { Text("e.g. Fold Ultra Thin") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = OneUiBlue,
+                            unfocusedBorderColor = OneUiChipBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedLabelColor = OneUiBlue,
+                            unfocusedLabelColor = TextSecondary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.saveCurrentAsCustomPreset(newPresetName)
+                        showSavePresetDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = OneUiBlue)
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSavePresetDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
     // Bottom sheet when tapping a previously customized font in Installed tab
     selectedInstalledAction?.let { entry ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -252,12 +327,32 @@ fun StudioScreen(viewModel: StudioViewModel) {
                     color = TextSecondary,
                     fontSize = 13.sp
                 )
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(14.dp))
+
+                OneUiToggleRow(
+                    title = "Restart user apps after apply",
+                    subtitle = "Force-stops 3rd-party apps (e.g. WhatsApp) for instant refresh",
+                    checked = state.restartUserAppsAfterApply,
+                    onCheckedChange = viewModel::setRestartUserAppsAfterApply
+                )
+                Spacer(Modifier.height(6.dp))
+                OneUiToggleRow(
+                    title = "Restart One UI Home after apply",
+                    subtitle = "Reloads Samsung launcher icons & home screen text",
+                    checked = state.restartOneUiHomeAfterApply,
+                    onCheckedChange = viewModel::setRestartOneUiHomeAfterApply
+                )
+
+                Spacer(Modifier.height(16.dp))
 
                 Button(
                     onClick = {
                         selectedInstalledAction = null
-                        viewModel.applyInstalledFontNow(entry)
+                        viewModel.applyInstalledFontNow(
+                            entry = entry,
+                            restartUserApps = state.restartUserAppsAfterApply,
+                            restartOneUiHome = state.restartOneUiHomeAfterApply
+                        )
                     },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = OneUiBlue),
@@ -267,7 +362,7 @@ fun StudioScreen(viewModel: StudioViewModel) {
                 ) {
                     Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Apply System-Wide Now (Root)", fontWeight = FontWeight.SemiBold)
+                    Text("Apply System-Wide (Root)", fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -323,6 +418,7 @@ fun StudioScreen(viewModel: StudioViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) {
                 Text(
@@ -400,6 +496,71 @@ fun StudioScreen(viewModel: StudioViewModel) {
                     }
                 }
 
+                // Independent Bold Weight Slider (in Recalibrated Variable Font mode)
+                val wghtAxis = state.metadata?.axes?.firstOrNull { it.tag == "wght" }
+                if (state.exportMode == ExportMode.RECALIBRATED_VARIABLE && wghtAxis != null) {
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = OneUiSubCard,
+                        border = BorderStroke(0.8.dp, OneUiDivider),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Bold Weight (Independent)",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "%.0f", state.customBoldWeight),
+                                    color = OneUiBlue,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = "Regular stays at ${String.format(Locale.US, "%.0f", state.axisValues["wght"] ?: wghtAxis.defaultValue)} · Bold renders at ${String.format(Locale.US, "%.0f", state.customBoldWeight)}",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                            Slider(
+                                value = state.customBoldWeight.coerceIn(wghtAxis.min, wghtAxis.max),
+                                onValueChange = viewModel::updateCustomBoldWeight,
+                                valueRange = wghtAxis.min..wghtAxis.max,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = OneUiBlue,
+                                    activeTrackColor = OneUiBlue,
+                                    inactiveTrackColor = Color(0xFF2D2D32)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                // Independent Root Refresh Toggles
+                Spacer(Modifier.height(14.dp))
+                OneUiToggleRow(
+                    title = "Restart user apps after apply",
+                    subtitle = "Force-stops 3rd-party apps (e.g. WhatsApp) so the new font applies immediately",
+                    checked = state.restartUserAppsAfterApply,
+                    onCheckedChange = viewModel::setRestartUserAppsAfterApply
+                )
+                Spacer(Modifier.height(8.dp))
+                OneUiToggleRow(
+                    title = "Restart One UI Home after apply",
+                    subtitle = "Refreshes launcher, folders & home screen labels",
+                    checked = state.restartOneUiHomeAfterApply,
+                    onCheckedChange = viewModel::setRestartOneUiHomeAfterApply
+                )
+
                 Spacer(Modifier.height(18.dp))
 
                 Button(
@@ -461,7 +622,7 @@ fun StudioScreen(viewModel: StudioViewModel) {
 }
 
 // ============================================================================
-// SCREEN 1: INSTALLED (Applied card + All Fonts list matching Image 1)
+// SCREEN 1: INSTALLED (Applied card + All Fonts list)
 // ============================================================================
 @Composable
 private fun InstalledTabContent(
@@ -480,7 +641,6 @@ private fun InstalledTabContent(
     val showDefaultRow = query.isEmpty() || "default".contains(query)
     val totalCount = (if (showDefaultRow) 1 else 0) + filtered.size
 
-    // Match currently active font to a saved local .ttf for true typeface preview in the Applied card
     val activeMatchedEntry = remember(state.activeSystemFont, state.installedFonts) {
         state.installedFonts.firstOrNull {
             it.displayName.equals(state.activeSystemFont.displayName, ignoreCase = true)
@@ -504,7 +664,6 @@ private fun InstalledTabContent(
             onExtraAction = onOpenSettings
         )
 
-        // Applied section
         Text(
             text = "Applied",
             color = TextPrimary,
@@ -565,7 +724,6 @@ private fun InstalledTabContent(
 
         Spacer(Modifier.height(22.dp))
 
-        // All Fonts section header
         Row(
             modifier = Modifier.padding(start = 8.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -585,7 +743,6 @@ private fun InstalledTabContent(
             )
         }
 
-        // Grouped One UI 22dp card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
@@ -651,7 +808,7 @@ private fun InstalledTabContent(
 }
 
 // ============================================================================
-// SCREEN 2: AVAILABLE (Storage + Folder pickers + loaded fonts matching Image 2)
+// SCREEN 2: AVAILABLE (Storage + Folder pickers + loaded fonts)
 // ============================================================================
 @Composable
 private fun AvailableTabContent(
@@ -687,7 +844,6 @@ private fun AvailableTabContent(
             onSearchChange = onSearchChange
         )
 
-        // Card 1: Add font from storage
         OneUiActionCard(
             icon = Icons.Rounded.NoteAdd,
             title = "Add font from storage",
@@ -697,7 +853,6 @@ private fun AvailableTabContent(
 
         Spacer(Modifier.height(12.dp))
 
-        // Card 2: Add fonts from folder
         OneUiActionCard(
             icon = Icons.Rounded.Folder,
             title = "Add fonts from folder",
@@ -804,17 +959,24 @@ private fun AvailableTabContent(
 }
 
 // ============================================================================
-// SCREEN 3: STUDIO (One UI Sans Flex Live Dynamic Variable Font Playground)
+// SCREEN 3: STUDIO (One UI Sans Flex 8-Axis Live Dynamic Variable Font Studio)
 // ============================================================================
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StudioTabContent(
     state: StudioUiState,
-    presets: List<com.dinesh.samfonts.model.StylePreset>,
+    presets: List<StylePreset>,
     onPickFont: () -> Unit,
+    onSelectPreviewMode: (PreviewMode) -> Unit,
     onUpdatePreviewText: (String) -> Unit,
-    onApplyPreset: (com.dinesh.samfonts.model.StylePreset) -> Unit,
+    onApplyPreset: (StylePreset) -> Unit,
+    onApplyCustomPreset: (CustomPreset) -> Unit,
+    onDeleteCustomPreset: (CustomPreset) -> Unit,
+    onOpenSavePreset: () -> Unit,
     onUpdateAxis: (String, Float) -> Unit,
+    onUpdateFontScale: (Float) -> Unit,
+    onUpdateLineHeight: (Float) -> Unit,
+    onUpdateExtraTracking: (Float) -> Unit,
     onResetAxes: () -> Unit,
     onCopyCss: () -> Unit,
     onOpenExportSheet: () -> Unit
@@ -824,14 +986,14 @@ private fun StudioTabContent(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp)
-            .padding(bottom = 100.dp)
+            .padding(bottom = 106.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = state.metadata?.familyName ?: "Dynamic Font Studio",
                     color = TextSecondary,
@@ -840,11 +1002,19 @@ private fun StudioTabContent(
                 )
                 if (state.metadata != null) {
                     val badge = if (state.metadata.wasSynthesized) {
-                        "Synthesized 6-Axis Dynamic VF"
+                        "Synthesized ${state.metadata.axes.size}-Axis Dynamic VF"
                     } else {
                         "Native Variable Font (${state.metadata.axes.size} axes)"
                     }
-                    Text(text = badge, color = OneUiBlue, fontSize = 11.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(text = badge, color = OneUiBlue, fontSize = 11.sp)
+                        if (state.metadata.cmapFixed) {
+                            Text(text = "· cmap fixed", color = SamFontsGreenText, fontSize = 11.sp)
+                        }
+                    }
                 }
             }
 
@@ -905,7 +1075,7 @@ private fun StudioTabContent(
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Pick a font from Available or select any .ttf / .otf file. Static fonts are automatically upgraded into a 6-axis dynamic variable font.",
+                        text = "Pick a font from Available or select any .ttf / .otf file. Static fonts are automatically upgraded into an 8-axis dynamic variable font.",
                         color = TextSecondary,
                         fontSize = 14.sp,
                         textAlign = TextAlign.Center,
@@ -926,8 +1096,16 @@ private fun StudioTabContent(
             }
         } else {
             val variationSettings = state.buildVariationSettings()
+            val boldVariationSettings = if (state.exportMode == ExportMode.RECALIBRATED_VARIABLE) {
+                state.buildVariationSettings(mapOf("wght" to state.customBoldWeight))
+            } else {
+                variationSettings
+            }
             val activeFile = state.activeFontFile
             val meta = state.metadata
+            val scaleFactor = state.fontScalePct / 100f
+            val lineHeightMult = state.lineHeightPct / 100f
+            val extraLetterSpacingEm = state.extraTracking / 1000f
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -938,61 +1116,109 @@ private fun StudioTabContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 22.dp),
+                        .padding(horizontal = 18.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    LiveVariableFontText(
-                        text = meta.familyName,
-                        fontFile = activeFile,
-                        variationSettings = variationSettings,
-                        textSizeSp = 36f,
-                        textColor = TextPrimary,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp)
-                    )
-
-                    HorizontalDivider(
-                        color = OneUiDivider,
-                        thickness = 0.7.dp,
-                        modifier = Modifier.padding(vertical = 14.dp)
-                    )
-
-                    LiveVariableFontText(
-                        text = state.previewSampleText.ifBlank { "Dinesh Babu Nirvana" },
-                        fontFile = activeFile,
-                        variationSettings = variationSettings,
-                        textSizeSp = 22f,
-                        textColor = TextPrimary,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp)
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.85f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF1D1D20))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
+                    // Playground | One UI Mockup segmented toggle
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = OneUiSubCard,
+                        border = BorderStroke(0.7.dp, OneUiDivider)
                     ) {
-                        BasicTextField(
-                            value = state.previewSampleText,
-                            onValueChange = onUpdatePreviewText,
-                            singleLine = true,
-                            cursorBrush = SolidColor(OneUiBlue),
-                            textStyle = TextStyle(
-                                color = TextSecondary,
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                        Row(modifier = Modifier.padding(3.dp)) {
+                            PreviewMode.entries.forEach { mode ->
+                                val selected = state.previewMode == mode
+                                Surface(
+                                    shape = RoundedCornerShape(15.dp),
+                                    color = if (selected) Color(0xFF2C2C33) else Color.Transparent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .clickable { onSelectPreviewMode(mode) }
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        color = if (selected) TextPrimary else TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    if (state.previewMode == PreviewMode.PLAYGROUND) {
+                        LiveVariableFontText(
+                            text = meta.familyName,
+                            fontFile = activeFile,
+                            variationSettings = variationSettings,
+                            textSizeSp = 36f * scaleFactor,
+                            textColor = TextPrimary,
+                            letterSpacingEm = extraLetterSpacingEm,
+                            lineHeightMultiplier = lineHeightMult,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp)
+                        )
+
+                        HorizontalDivider(
+                            color = OneUiDivider,
+                            thickness = 0.7.dp,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
+                        LiveVariableFontText(
+                            text = state.previewSampleText.ifBlank { "Dinesh Babu Nirvana" },
+                            fontFile = activeFile,
+                            variationSettings = variationSettings,
+                            textSizeSp = 22f * scaleFactor,
+                            textColor = TextPrimary,
+                            letterSpacingEm = extraLetterSpacingEm,
+                            lineHeightMultiplier = lineHeightMult,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.85f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF1D1D20))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicTextField(
+                                value = state.previewSampleText,
+                                onValueChange = onUpdatePreviewText,
+                                singleLine = true,
+                                cursorBrush = SolidColor(OneUiBlue),
+                                textStyle = TextStyle(
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        // Real-World One UI 9 Mockup Preview
+                        OneUiMockupPreviewCard(
+                            fontFile = activeFile,
+                            regularVariation = variationSettings,
+                            boldVariation = boldVariationSettings,
+                            sampleName = state.previewSampleText.ifBlank { "Dinesh Babu Nirvana" },
+                            scaleFactor = scaleFactor,
+                            lineHeightMult = lineHeightMult,
+                            letterSpacingEm = extraLetterSpacingEm
                         )
                     }
 
                     Spacer(Modifier.height(18.dp))
 
+                    // Built-in + Custom Saved Presets
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -1009,20 +1235,82 @@ private fun StudioTabContent(
                                 Text(
                                     text = preset.label,
                                     color = if (isSelected) OneUiBlue else TextPrimary,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+
+                        state.customPresets.forEach { custom ->
+                            val isSelected = state.selectedPreset == custom.label
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (isSelected) SamFontsGreenBg else OneUiChipBg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) SamFontsGreenText else SamFontsGreenBg
+                                ),
+                                modifier = Modifier.clickable { onApplyCustomPreset(custom) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                                ) {
+                                    Text(
+                                        text = custom.label,
+                                        color = SamFontsGreenText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Delete preset",
+                                        tint = TextSecondary,
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { onDeleteCustomPreset(custom) }
+                                    )
+                                }
+                            }
+                        }
+
+                        // "+ Save" preset button
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = OneUiBlue.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, OneUiBlue.copy(alpha = 0.6f)),
+                            modifier = Modifier.clickable { onOpenSavePreset() }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Save preset",
+                                    tint = OneUiBlue,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "Save",
+                                    color = OneUiBlue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(20.dp))
 
+                    // Variable Font Axes (2-column grid)
                     val rows = meta.axes.chunked(2)
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         rows.forEach { pair ->
                             Row(
@@ -1045,7 +1333,68 @@ private fun StudioTabContent(
                         }
                     }
 
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(16.dp))
+                    HorizontalDivider(color = OneUiDivider, thickness = 0.6.dp)
+                    Spacer(Modifier.height(14.dp))
+
+                    // Universal Typography Tuning (applies to every exported font)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Global Typography Tuning",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Baked into export",
+                            color = OneUiBlue.copy(alpha = 0.85f),
+                            fontSize = 11.sp
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        UniversalTuningSliderCell(
+                            label = "Font Scale",
+                            valueText = "${String.format(Locale.US, "%.0f", state.fontScalePct)}%",
+                            value = state.fontScalePct,
+                            valueRange = 85f..115f,
+                            onValueChange = onUpdateFontScale,
+                            modifier = Modifier.weight(1f)
+                        )
+                        UniversalTuningSliderCell(
+                            label = "Line Height",
+                            valueText = "${String.format(Locale.US, "%.0f", state.lineHeightPct)}%",
+                            value = state.lineHeightPct,
+                            valueRange = 80f..140f,
+                            onValueChange = onUpdateLineHeight,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    UniversalTuningSliderCell(
+                        label = "Extra Tracking (Universal)",
+                        valueText = if (state.extraTracking > 0f) {
+                            "+${String.format(Locale.US, "%.0f", state.extraTracking)}"
+                        } else {
+                            String.format(Locale.US, "%.0f", state.extraTracking)
+                        },
+                        value = state.extraTracking,
+                        valueRange = -60f..120f,
+                        onValueChange = onUpdateExtraTracking,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(16.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1054,7 +1403,7 @@ private fun StudioTabContent(
                     ) {
                         TextButton(onClick = onResetAxes) {
                             Text(
-                                text = "Reset axes",
+                                text = "Reset all",
                                 color = OneUiBlue,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium
@@ -1100,8 +1449,268 @@ private fun StudioTabContent(
 }
 
 // ============================================================================
+// REAL-WORLD ONE UI 9 MOCKUP PREVIEW (Lockscreen + WhatsApp + Settings)
+// ============================================================================
+@Composable
+private fun OneUiMockupPreviewCard(
+    fontFile: File,
+    regularVariation: String,
+    boldVariation: String,
+    sampleName: String,
+    scaleFactor: Float,
+    lineHeightMult: Float,
+    letterSpacingEm: Float
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF0A0A0C))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Lockscreen Clock & Date
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF121216))
+                .padding(vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            LiveVariableFontText(
+                text = "21:12",
+                fontFile = fontFile,
+                variationSettings = regularVariation,
+                textSizeSp = 38f * scaleFactor,
+                textColor = TextPrimary,
+                letterSpacingEm = letterSpacingEm,
+                lineHeightMultiplier = lineHeightMult,
+                modifier = Modifier.fillMaxWidth()
+            )
+            LiveVariableFontText(
+                text = "Fri, 18 December",
+                fontFile = fontFile,
+                variationSettings = regularVariation,
+                textSizeSp = 13f * scaleFactor,
+                textColor = TextSecondary,
+                letterSpacingEm = letterSpacingEm,
+                lineHeightMultiplier = lineHeightMult,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // 2. WhatsApp Chat Preview (shows Regular vs Bold contrast!)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF101315))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Incoming bubble with Bold sender title + Regular message
+            Surface(
+                shape = RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 14.dp),
+                color = WhatsAppIncoming,
+                modifier = Modifier.fillMaxWidth(0.84f)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                    LiveVariableFontText(
+                        text = sampleName,
+                        fontFile = fontFile,
+                        variationSettings = boldVariation,
+                        textSizeSp = 12.5f * scaleFactor,
+                        textColor = SamFontsGreenText,
+                        gravity = Gravity.START,
+                        letterSpacingEm = letterSpacingEm,
+                        lineHeightMultiplier = lineHeightMult,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    LiveVariableFontText(
+                        text = "How does the new font look on Fold 8?",
+                        fontFile = fontFile,
+                        variationSettings = regularVariation,
+                        textSizeSp = 14f * scaleFactor,
+                        textColor = TextPrimary,
+                        gravity = Gravity.START,
+                        letterSpacingEm = letterSpacingEm,
+                        lineHeightMultiplier = lineHeightMult,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // Outgoing bubble
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 4.dp, bottomEnd = 14.dp, bottomStart = 14.dp),
+                    color = WhatsAppOutgoing,
+                    modifier = Modifier.fillMaxWidth(0.78f)
+                ) {
+                    LiveVariableFontText(
+                        text = "Super crisp! Exact weight & spacing.",
+                        fontFile = fontFile,
+                        variationSettings = regularVariation,
+                        textSizeSp = 14f * scaleFactor,
+                        textColor = TextPrimary,
+                        gravity = Gravity.START,
+                        letterSpacingEm = letterSpacingEm,
+                        lineHeightMultiplier = lineHeightMult,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+
+        // 3. One UI Settings Row
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = OneUiSubCard,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    LiveVariableFontText(
+                        text = "Display & Font style",
+                        fontFile = fontFile,
+                        variationSettings = boldVariation,
+                        textSizeSp = 15f * scaleFactor,
+                        textColor = TextPrimary,
+                        gravity = Gravity.START,
+                        letterSpacingEm = letterSpacingEm,
+                        lineHeightMultiplier = lineHeightMult,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LiveVariableFontText(
+                        text = "One UI 9 · True-Black AMOLED",
+                        fontFile = fontFile,
+                        variationSettings = regularVariation,
+                        textSizeSp = 12f * scaleFactor,
+                        textColor = TextSecondary,
+                        gravity = Gravity.START,
+                        letterSpacingEm = letterSpacingEm,
+                        lineHeightMultiplier = lineHeightMult,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+// ============================================================================
 // SHARED ONE UI COMPONENTS
 // ============================================================================
+@Composable
+private fun OneUiToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = OneUiSubCard,
+        border = BorderStroke(0.7.dp, OneUiDivider),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = TextSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = OneUiBlue,
+                    uncheckedThumbColor = TextSecondary,
+                    uncheckedTrackColor = Color(0xFF2B2B31)
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun UniversalTuningSliderCell(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                color = TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Normal
+            )
+            Text(
+                text = valueText,
+                color = OneUiBlue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Slider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = OneUiBlue,
+                activeTrackColor = OneUiBlue,
+                inactiveTrackColor = Color(0xFF2D2D32)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
 @Composable
 private fun OneUiHeroHeader(
     title: String,
@@ -1332,13 +1941,13 @@ private fun AxisSliderCell(
             Text(
                 text = axis.name,
                 color = TextPrimary,
-                fontSize = 14.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Normal
             )
             Text(
                 text = valueText,
                 color = OneUiBlue,
-                fontSize = 14.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium
             )
         }
@@ -1400,23 +2009,31 @@ private fun LiveVariableFontText(
     variationSettings: String,
     textSizeSp: Float,
     textColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    gravity: Int = Gravity.CENTER,
+    letterSpacingEm: Float = 0f,
+    lineHeightMultiplier: Float = 1f
 ) {
     val colorInt = textColor.toArgb()
     AndroidView(
         modifier = modifier,
         factory = { context ->
             TextView(context).apply {
-                gravity = Gravity.CENTER
+                this.gravity = gravity
                 setTextColor(colorInt)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+                letterSpacing = letterSpacingEm
+                setLineSpacing(0f, lineHeightMultiplier)
                 includeFontPadding = false
             }
         },
         update = { tv ->
+            tv.gravity = gravity
             tv.text = text
             tv.setTextColor(colorInt)
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+            tv.letterSpacing = letterSpacingEm
+            tv.setLineSpacing(0f, lineHeightMultiplier)
             try {
                 val tf = Typeface.Builder(fontFile)
                     .setFontVariationSettings(variationSettings)

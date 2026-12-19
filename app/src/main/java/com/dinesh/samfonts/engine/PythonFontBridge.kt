@@ -35,12 +35,13 @@ object PythonFontBridge {
                     error(obj.optString("error", "Failed to synthesize variable font"))
                 }
                 val synthesized = obj.optBoolean("synthesized", true)
+                val cmapFixed = obj.optBoolean("cmapFixed", false)
                 val inspectedRaw = engineModule().callAttr("inspect_font", outputFile.absolutePath).toString()
                 val inspected = JSONObject(inspectedRaw)
                 if (!inspected.optBoolean("ok", false)) {
                     error(inspected.optString("error", "Synthesized font verification failed"))
                 }
-                parseMetadata(inspected, wasSynthesized = synthesized)
+                parseMetadata(inspected, wasSynthesized = synthesized, cmapFixedOverride = cmapFixed)
             }
         }
 
@@ -49,7 +50,10 @@ object PythonFontBridge {
         outputFile: File,
         axisValues: Map<String, Float>,
         mode: ExportMode,
-        fontName: String
+        fontName: String,
+        fontScalePct: Float = 100f,
+        lineHeightPct: Float = 100f,
+        extraTracking: Float = 0f
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val jsonAxes = JSONObject()
@@ -60,7 +64,10 @@ object PythonFontBridge {
                 outputFile.absolutePath,
                 jsonAxes.toString(),
                 mode.apiValue,
-                fontName
+                fontName,
+                fontScalePct.toDouble(),
+                lineHeightPct.toDouble(),
+                extraTracking.toDouble()
             ).toString()
             val obj = JSONObject(raw)
             if (!obj.optBoolean("ok", false)) {
@@ -76,7 +83,11 @@ object PythonFontBridge {
         boldOut: File,
         axisValues: Map<String, Float>,
         mode: ExportMode,
-        fontName: String
+        fontName: String,
+        boldWeight: Float = -1f,
+        fontScalePct: Float = 100f,
+        lineHeightPct: Float = 100f,
+        extraTracking: Float = 0f
     ): Result<Pair<File, File>> = withContext(Dispatchers.IO) {
         runCatching {
             val jsonAxes = JSONObject()
@@ -88,7 +99,11 @@ object PythonFontBridge {
                 boldOut.absolutePath,
                 jsonAxes.toString(),
                 mode.apiValue,
-                fontName
+                fontName,
+                boldWeight.toDouble(),
+                fontScalePct.toDouble(),
+                lineHeightPct.toDouble(),
+                extraTracking.toDouble()
             ).toString()
             val obj = JSONObject(raw)
             if (!obj.optBoolean("ok", false)) {
@@ -98,7 +113,11 @@ object PythonFontBridge {
         }
     }
 
-    private fun parseMetadata(obj: JSONObject, wasSynthesized: Boolean): FontMetadata {
+    private fun parseMetadata(
+        obj: JSONObject,
+        wasSynthesized: Boolean,
+        cmapFixedOverride: Boolean = false
+    ): FontMetadata {
         val axesArr = obj.optJSONArray("axes")
         val axes = mutableListOf<FontAxis>()
         if (axesArr != null) {
@@ -121,6 +140,7 @@ object PythonFontBridge {
             glyphCount = obj.optInt("glyphCount", 0),
             isVariable = obj.optBoolean("isVariable", false),
             wasSynthesized = wasSynthesized,
+            cmapFixed = cmapFixedOverride || obj.optBoolean("cmapFixed", false),
             axes = axes
         )
     }
