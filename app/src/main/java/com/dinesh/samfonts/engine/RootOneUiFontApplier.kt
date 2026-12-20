@@ -1,6 +1,7 @@
 package com.dinesh.samfonts.engine
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -16,13 +17,21 @@ data class ActiveSystemFont(
 
 /**
  * Applies a customized font system-wide on Samsung One UI 8.5 / 9 using Root (su),
- * matching the exact /data/app_fonts/0/ + sans.loc + flip_font_style live-refresh
- * mechanism used by SamFonts 4.3.4 on One UI 9 with temp root.
+ * replicating SamFonts 4.3.4's exact pipeline:
+ *  1. Installs signed FlipFont APK (`com.monotype.android.font.<pkgShortName>`)
+ *  2. Writes DroidSans.ttf + DroidSans-Bold.ttf to `/data/app_fonts/0/<pkgShortName>/`
+ *     with world-accessible permissions (`0777` dir / `0666` files & `sans.loc`)
+ *  3. Writes `/data/app_fonts/0/sans.loc` as `/data/app_fonts/0/<pkgShortName>#<DisplayName>`
+ *  4. Grants `WRITE_SECURE_SETTINGS` and performs a 300ms dual-key bounce on BOTH
+ *     `flip_font_style` and `font_style_index` via `Settings.Global.putInt` (with root
+ *     `settings put global` fallback) so One UI 9 immediately reloads the font across apps.
  */
 object RootOneUiFontApplier {
 
     private const val APP_FONTS_DIR = "/data/app_fonts/0"
     private const val SANS_LOC_FILE = "$APP_FONTS_DIR/sans.loc"
+    private const val FLIPFONT_PREFIX = "com.monotype.android.font."
+    private const val BOUNCE_DELAY_MS = 300L
 
     suspend fun hasRoot(): Boolean = withContext(Dispatchers.IO) {
         try {
@@ -70,12 +79,6 @@ object RootOneUiFontApplier {
             }
 
             val cleanName = displayName.trim().ifEmpty { "SamFonts Custom" }
-            val baseSlug = cleanName.lowercase(Locale.US)
-                .replace(Regex("[^a-z0-9]"), "")
-                .take(14)
-                .ifEmpty { "samfont" }
-            // Unique timestamped folder forces One UI / Skia to bust any cached Typeface for the same font name
-            val uniqueSlug = "${baseSlug}_${System.currentTimeMillis() % 100000}"
 
             // 1. Build & silently install FlipFont APK so One UI FontManager indexes it
             val apkBuild = FlipFontApkBuilder.buildSignedFlipFontApk(
@@ -86,52 +89,32 @@ object RootOneUiFontApplier {
             )
             val apkResult = apkBuild.getOrThrow()
             val installedPkg = apkResult.packageName
+            val pkgShortName = installedPkg.removePrefix(FLIPFONT_PREFIX)
             execRoot("pm install -r \"${apkResult.apkFile.absolutePath}\"")
 
-            // 2. Clean old versions of this font dir and write DroidSans.ttf + DroidSans-Bold.ttf
-            val targetDir = "$APP_FONTS_DIR/$uniqueSlug"
+            // 2. Write DroidSans.ttf + DroidSans-Bold.ttf into /data/app_fonts/0/<pkgShortName>/
+            //    with world-RW permissions matching SamFonts 4.3.4's setWorldReadWrite()
+            val targetDir = "$APP_FONTS_DIR/$pkgShortName"
             val locContent = "$targetDir#$cleanName"
             val escapedLoc = locContent.replace("'", "'\\''")
 
             val writeCmd = buildString {
-                append("rm -rf \"$APP_FONTS_DIR/${baseSlug}_\"* \"$APP_FONTS_DIR/$baseSlug\" && ")
                 append("mkdir -p \"$targetDir\" && ")
                 append("cp \"${regularTtf.absolutePath}\" \"$targetDir/DroidSans.ttf\" && ")
                 append("cp \"${boldTtf.absolutePath}\" \"$targetDir/DroidSans-Bold.ttf\" && ")
-                append("chmod 0755 \"$APP_FONTS_DIR\" \"$targetDir\" && ")
-                append("chmod 0644 \"$targetDir/DroidSans.ttf\" \"$targetDir/DroidSans-Bold.ttf\" && ")
+                append("chmod 0777 \"$APP_FONTS_DIR\" \"$targetDir\" && ")
+                append("chmod 0666 \"$targetDir/DroidSans.ttf\" \"$targetDir/DroidSans-Bold.ttf\" && ")
                 append("printf '%s' '$escapedLoc' > \"$SANS_LOC_FILE\" && ")
-                append("chmod 0644 \"$SANS_LOC_FILE\"")
+                append("chmod 0666 \"$SANS_LOC_FILE\"")
             }
             val (writeCode, writeOut) = execRoot(writeCmd)
             if (writeCode != 0) {
                 error("Failed writing /data/app_fonts/0: $writeOut")
             }
 
-            // 3. Resolve FlipFont index and force SettingsObserver notification even if index didn't change
+            // 3. Resolve FlipFont index and trigger SamFonts 4.3.4's exact 300ms dual-key bounce
             val fontIndex = resolveFlipFontIndex(context, installedPkg)
-            execRoot("pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS")
-
-            val (_, currentStyleStr) = execRoot("settings get global flip_font_style")
-            val currentStyle = currentStyleStr.toIntOrNull() ?: -1
-            if (currentStyle == fontIndex) {
-                // Toggle away briefly so One UI 9 fires a live font reload for the updated .ttf files
-                val bounce = if (fontIndex == 0) 1 else 0
-                execRoot("settings put global flip_font_style $bounce")
-                try {
-                    Settings.Global.putInt(context.contentResolver, "flip_font_style", bounce)
-                } catch (_: Exception) {
-                }
-                delay(150)
-            }
-
-            execRoot("settings put global flip_font_style $fontIndex")
-            execRoot("settings put global font_style_index $fontIndex")
-            try {
-                Settings.Global.putInt(context.contentResolver, "flip_font_style", fontIndex)
-                Settings.Global.putInt(context.contentResolver, "font_style_index", fontIndex)
-            } catch (_: Exception) {
-            }
+            applyFlipFontStyleLive(context, fontIndex)
 
             val extras = mutableListOf<String>()
             if (restartUserApps) {
@@ -148,6 +131,41 @@ object RootOneUiFontApplier {
             } else {
                 "Applied \"$cleanName\" (${extras.joinToString(" & ")})!"
             }
+        }
+    }
+
+    /**
+     * Exact SamFonts 4.3.4 live-refresh trigger:
+     * Grants WRITE_SECURE_SETTINGS, bounces BOTH `flip_font_style` and `font_style_index`
+     * to a distinct index, sleeps 300ms, then writes the target index to BOTH keys via
+     * in-app Settings.Global.putInt (so SettingsProvider immediately notifies One UI)
+     * with root `settings put global` fallback if in-app write is unavailable.
+     */
+    private suspend fun applyFlipFontStyleLive(context: Context, targetIndex: Int) {
+        if (context.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            execRoot("pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS")
+        }
+
+        val bounceIndex = if (targetIndex == 0) 1 else 0
+        val inAppSuccess = try {
+            val cr = context.contentResolver
+            Settings.Global.putInt(cr, "flip_font_style", bounceIndex)
+            Settings.Global.putInt(cr, "font_style_index", bounceIndex)
+            delay(BOUNCE_DELAY_MS)
+            val ok1 = Settings.Global.putInt(cr, "flip_font_style", targetIndex)
+            val ok2 = Settings.Global.putInt(cr, "font_style_index", targetIndex)
+            val readBack = Settings.Global.getInt(cr, "flip_font_style", -1)
+            ok1 && ok2 && readBack == targetIndex
+        } catch (_: Exception) {
+            false
+        }
+
+        if (!inAppSuccess) {
+            execRoot("settings put global flip_font_style $bounceIndex && settings put global font_style_index $bounceIndex")
+            delay(BOUNCE_DELAY_MS)
+            execRoot("settings put global flip_font_style $targetIndex && settings put global font_style_index $targetIndex")
         }
     }
 
@@ -182,27 +200,35 @@ object RootOneUiFontApplier {
             if (!hasRoot()) {
                 error("Root (su) not available.")
             }
-            val cmd = "printf 'default#default' > \"$SANS_LOC_FILE\" && chmod 0644 \"$SANS_LOC_FILE\" && " +
-                "settings put global flip_font_style 0 && settings put global font_style_index 0"
+            val cmd = "printf 'default#default' > \"$SANS_LOC_FILE\" && chmod 0666 \"$SANS_LOC_FILE\""
             val (code, out) = execRoot(cmd)
             if (code != 0) {
                 error("Reset failed: $out")
             }
-            try {
-                Settings.Global.putInt(context.contentResolver, "flip_font_style", 0)
-                Settings.Global.putInt(context.contentResolver, "font_style_index", 0)
-            } catch (_: Exception) {
-            }
+            applyFlipFontStyleLive(context, 0)
             "Reset to Default One UI system font."
         }
     }
 
     private fun resolveFlipFontIndex(context: Context, targetPackage: String): Int {
         val builtIn = listOf("default", "foundation", "roboto", "samsungone")
-        val installed = context.packageManager.getInstalledPackages(0)
-            .map { it.packageName }
-            .filter { it.startsWith("com.monotype.android.font.") }
-            .sorted()
+        val (code, out) = execRoot("pm list packages $FLIPFONT_PREFIX")
+        val installed = if (code == 0 && out.isNotBlank()) {
+            out.lineSequence()
+                .map { it.removePrefix("package:").trim() }
+                .filter { it.startsWith(FLIPFONT_PREFIX) }
+                .filterNot { pkg ->
+                    val short = pkg.removePrefix(FLIPFONT_PREFIX).lowercase(Locale.US)
+                    short in builtIn
+                }
+                .sortedBy { it.lowercase(Locale.US) }
+                .toList()
+        } else {
+            context.packageManager.getInstalledPackages(0)
+                .map { it.packageName }
+                .filter { it.startsWith(FLIPFONT_PREFIX) }
+                .sortedBy { it.lowercase(Locale.US) }
+        }
         val idx = installed.indexOf(targetPackage)
         return if (idx >= 0) builtIn.size + idx else builtIn.size
     }

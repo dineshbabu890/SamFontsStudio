@@ -496,9 +496,9 @@ fun StudioScreen(viewModel: StudioViewModel) {
                     }
                 }
 
-                // Independent Bold Weight Slider (in Recalibrated Variable Font mode)
+                // Independent Bold Weight Slider (works in both Baked Static & Recalibrated Variable modes)
                 val wghtAxis = state.metadata?.axes?.firstOrNull { it.tag == "wght" }
-                if (state.exportMode == ExportMode.RECALIBRATED_VARIABLE && wghtAxis != null) {
+                if (wghtAxis != null) {
                     Spacer(Modifier.height(14.dp))
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -518,12 +518,30 @@ fun StudioScreen(viewModel: StudioViewModel) {
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium
                                 )
-                                Text(
-                                    text = String.format(Locale.US, "%.0f", state.customBoldWeight),
-                                    color = OneUiBlue,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = OneUiChipBg,
+                                        border = BorderStroke(0.7.dp, OneUiChipBorder),
+                                        modifier = Modifier.clickable { viewModel.matchBoldToRegular() }
+                                    ) {
+                                        Text(
+                                            text = "Match Regular",
+                                            color = TextSecondary,
+                                            fontSize = 10.5.sp,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = String.format(Locale.US, "%.0f", state.customBoldWeight),
+                                        color = OneUiBlue,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                             Text(
                                 text = "Regular stays at ${String.format(Locale.US, "%.0f", state.axisValues["wght"] ?: wghtAxis.defaultValue)} · Bold renders at ${String.format(Locale.US, "%.0f", state.customBoldWeight)}",
@@ -1096,11 +1114,7 @@ private fun StudioTabContent(
             }
         } else {
             val variationSettings = state.buildVariationSettings()
-            val boldVariationSettings = if (state.exportMode == ExportMode.RECALIBRATED_VARIABLE) {
-                state.buildVariationSettings(mapOf("wght" to state.customBoldWeight))
-            } else {
-                variationSettings
-            }
+            val boldVariationSettings = state.buildVariationSettings(mapOf("wght" to state.customBoldWeight))
             val activeFile = state.activeFontFile
             val meta = state.metadata
             val scaleFactor = state.fontScalePct / 100f
@@ -2034,14 +2048,18 @@ private fun LiveVariableFontText(
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
             tv.letterSpacing = letterSpacingEm
             tv.setLineSpacing(0f, lineHeightMultiplier)
-            try {
-                val tf = Typeface.Builder(fontFile)
-                    .setFontVariationSettings(variationSettings)
-                    .build()
-                if (tf != null) {
-                    tv.typeface = tf
+            val cacheKey = "${fontFile.absolutePath}|${fontFile.lastModified()}|$variationSettings"
+            if (tv.tag != cacheKey) {
+                try {
+                    val tf = Typeface.Builder(fontFile)
+                        .setFontVariationSettings(variationSettings)
+                        .build()
+                    if (tf != null) {
+                        tv.typeface = tf
+                        tv.tag = cacheKey
+                    }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
     )

@@ -32,6 +32,7 @@ from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 from fontTools.ttLib.tables._f_v_a_r import Axis, NamedInstance
 from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphCoordinates
 from fontTools.ttLib.tables._g_v_a_r import TupleVariation
+from fontTools.ttLib.tables import otTables
 from fontTools.varLib import instancer
 
 
@@ -95,7 +96,10 @@ def _fix_unicode_cmap_in_memory(tt: TTFont) -> bool:
         return False
     cmap_table = tt["cmap"]
     for sub in cmap_table.tables:
-        if sub.isUnicode() and len(sub.cmap) > 0:
+        # Exclude Windows Symbol (3, 0) — fontTools treats (3,0) as isUnicode()==True,
+        # but Android/Skia requires a true Unicode cmap: (3,1), (3,10), or platform 0.
+        is_true_unicode = (sub.platformID == 0) or (sub.platformID == 3 and sub.platEncID in (1, 10))
+        if is_true_unicode and len(sub.cmap) > 0:
             return False
 
     recovered: Dict[int, str] = {}
@@ -418,7 +422,7 @@ def convert_static_to_variable(input_path: str, output_path: str) -> str:
     """
     try:
         tt = TTFont(input_path)
-        _fix_unicode_cmap_in_memory(tt)
+        cmap_fixed = _fix_unicode_cmap_in_memory(tt)
         tt = _ensure_truetype_glyf(tt)
 
         if "fvar" in tt and "gvar" in tt:
@@ -692,6 +696,7 @@ def convert_static_to_variable(input_path: str, output_path: str) -> str:
         return json.dumps({
             "ok": True,
             "synthesized": True,
+            "cmapFixed": cmap_fixed,
             "outputPath": output_path,
             "glyphCount": len(glyph_order),
             "axes": [
@@ -846,6 +851,34 @@ def _attach_zero_delta_wght_lock(tt: TTFont) -> None:
     }])
 
 
+def _prepare_gpos(tt: TTFont) -> None:
+    """
+    Wraps PairPos (LookupType 2) lookups in ExtensionPos (LookupType 9) so large kerning tables
+    compile in a single pass without offset overflow retries (matching SamFonts 4.3.4 font_baker).
+    """
+    if "GPOS" not in tt:
+        return
+    try:
+        gpos_table = tt["GPOS"].table
+        if not gpos_table or not gpos_table.LookupList:
+            return
+        for lookup in gpos_table.LookupList.Lookup:
+            if lookup.LookupType != 2 or not lookup.SubTable:
+                continue
+            ext_subtables = []
+            for st in lookup.SubTable:
+                ext = otTables.ExtensionPos()
+                ext.Format = 1
+                ext.ExtensionLookupType = 2
+                ext.ExtSubTable = st
+                ext_subtables.append(ext)
+            lookup.LookupType = 9
+            lookup.SubTable = ext_subtables
+            lookup.SubTableCount = len(ext_subtables)
+    except Exception:
+        pass
+
+
 def _export_single(
     tt: TTFont,
     output_path: str,
@@ -908,6 +941,7 @@ def _export_single(
     if mode == "static" and "glyf" in result_tt:
         _attach_zero_delta_wght_lock(result_tt)
 
+    _prepare_gpos(result_tt)
     _rewrite_font_names(result_tt, font_name, subfamily)
     result_tt.save(output_path)
     result_tt.close()
@@ -962,18 +996,23 @@ def export_oneui_pair(
         )
 
         bold_values = dict(axis_values)
-        if mode == "variable" and "fvar" in tt:
+        bold_mode = mode
+        if "fvar" in tt:
             wght_axis = next((a for a in tt["fvar"].axes if a.axisTag == "wght"), None)
             if wght_axis is not None:
                 if bold_weight > 0:
                     bold_w = max(float(wght_axis.minValue), min(float(wght_axis.maxValue), float(bold_weight)))
-                else:
+                    bold_values["wght"] = bold_w
+                    # Always lock DroidSans-Bold.ttf at exact bold_w with zero-delta wght lock
+                    # so Android/Skia renders Bold (700) at the exact chosen weight without overriding.
+                    bold_mode = "static"
+                elif mode == "variable":
                     base_w = float(axis_values.get("wght", wght_axis.defaultValue))
-                    bold_w = min(float(wght_axis.maxValue), max(550.0, base_w + 260.0))
-                bold_values["wght"] = bold_w
+                    bold_values["wght"] = min(float(wght_axis.maxValue), max(550.0, base_w + 260.0))
+                    bold_mode = "static"
 
         _export_single(
-            tt, bold_out, bold_values, mode, font_name, "Bold",
+            tt, bold_out, bold_values, bold_mode, font_name, "Bold",
             font_scale_pct, line_height_pct, extra_tracking,
         )
 

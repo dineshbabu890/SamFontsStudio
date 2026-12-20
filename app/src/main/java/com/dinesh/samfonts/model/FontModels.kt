@@ -69,15 +69,15 @@ data class CustomPreset(
 )
 
 enum class ExportMode(val apiValue: String, val title: String, val subtitle: String) {
+    BAKED_STATIC(
+        apiValue = "static",
+        title = "Baked Static Font (Recommended)",
+        subtitle = "Matches SamFonts 4.3.4: locks Regular & Bold to your exact slider weights across One UI & all apps"
+    ),
     RECALIBRATED_VARIABLE(
         apiValue = "variable",
         title = "Recalibrated Variable Font",
-        subtitle = "Keeps One UI dynamic Light/Regular/Bold weights on top of your custom width, roundness, contrast, tracking, grade & slant"
-    ),
-    BAKED_STATIC(
-        apiValue = "static",
-        title = "Baked Static Font",
-        subtitle = "Locks every system weight to your exact slider configuration"
+        subtitle = "Keeps dynamic Light/Medium/SemiBold weights on top of your custom width, roundness, contrast, tracking, grade & slant"
     )
 }
 

@@ -53,7 +53,7 @@ data class StudioUiState(
     val lineHeightPct: Float = 100f,
     val extraTracking: Float = 0f,
     // Apply sheet options
-    val exportMode: ExportMode = ExportMode.RECALIBRATED_VARIABLE,
+    val exportMode: ExportMode = ExportMode.BAKED_STATIC,
     val customBoldWeight: Float = 660f,
     val boldWeightManuallySet: Boolean = false,
     val restartUserAppsAfterApply: Boolean = false,
@@ -186,6 +186,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val maxW = wghtAxis?.max ?: 900f
             state.copy(
                 customBoldWeight = weight.coerceIn(minW, maxW),
+                boldWeightManuallySet = true
+            )
+        }
+    }
+
+    fun matchBoldToRegular() {
+        _uiState.update { state ->
+            val wghtAxis = state.metadata?.axes?.firstOrNull { it.tag == "wght" }
+            val regW = state.axisValues["wght"] ?: wghtAxis?.defaultValue ?: 400f
+            state.copy(
+                customBoldWeight = regW,
                 boldWeightManuallySet = true
             )
         }
@@ -505,13 +516,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         700f
                     }
-                    val cmapNote = if (vfMeta.cmapFixed) " (Unicode cmap auto-repaired)" else ""
+                    val finalMeta = vfMeta.copy(cmapFixed = inspected.cmapFixed || vfMeta.cmapFixed)
+                    val cmapNote = if (finalMeta.cmapFixed) " (Unicode cmap auto-repaired)" else ""
                     _uiState.update {
                         it.copy(
                             selectedTab = AppTab.STUDIO,
                             isLoading = false,
                             activeFontFile = vfFile,
-                            metadata = vfMeta,
+                            metadata = finalMeta,
                             axisValues = initialValues,
                             fontScalePct = savedFontScalePct.coerceIn(85f, 115f),
                             lineHeightPct = savedLineHeightPct.coerceIn(80f, 140f),
@@ -629,11 +641,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val vfFile = state.activeFontFile ?: return
         val exportName = state.customExportName.ifBlank { state.metadata?.familyName ?: "SamFonts Custom" }
-        val effectiveBold = if (state.exportMode == ExportMode.RECALIBRATED_VARIABLE) {
-            state.customBoldWeight
-        } else {
-            -1f
-        }
+        val effectiveBold = state.customBoldWeight
 
         viewModelScope.launch {
             _uiState.update {
@@ -791,11 +799,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val vfFile = state.activeFontFile ?: return
         val exportName = state.customExportName.ifBlank { state.metadata?.familyName ?: "SamFonts Custom" }
-        val effectiveBold = if (state.exportMode == ExportMode.RECALIBRATED_VARIABLE) {
-            state.customBoldWeight
-        } else {
-            -1f
-        }
+        val effectiveBold = state.customBoldWeight
 
         viewModelScope.launch {
             _uiState.update {
