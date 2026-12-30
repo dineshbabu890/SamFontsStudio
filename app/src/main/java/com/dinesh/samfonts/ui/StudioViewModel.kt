@@ -18,9 +18,13 @@ import com.dinesh.samfonts.model.AvailableFontEntry
 import com.dinesh.samfonts.model.CustomPreset
 import com.dinesh.samfonts.model.DefaultStylePresets
 import com.dinesh.samfonts.model.ExportMode
+import com.dinesh.samfonts.model.FontCoverage
 import com.dinesh.samfonts.model.FontMetadata
 import com.dinesh.samfonts.model.InstalledFontEntry
+import com.dinesh.samfonts.model.LibraryFilter
+import com.dinesh.samfonts.model.MockupWidthMode
 import com.dinesh.samfonts.model.PreviewMode
+import com.dinesh.samfonts.model.StudioControlTab
 import com.dinesh.samfonts.model.StylePreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,12 +32,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
+
+data class AxisSnapshot(
+    val axisValues: Map<String, Float>,
+    val fontScalePct: Float,
+    val lineHeightPct: Float,
+    val extraTracking: Float,
+    val customBoldWeight: Float,
+    val boldWeightManuallySet: Boolean
+)
 
 data class StudioUiState(
     val selectedTab: AppTab = AppTab.INSTALLED,
     val isSearchVisible: Boolean = false,
     val searchQuery: String = "",
+    val libraryFilter: LibraryFilter = LibraryFilter.ALL,
     val isLoading: Boolean = false,
     val loadingMessage: String = "",
     val hasRoot: Boolean = false,
@@ -41,13 +56,22 @@ data class StudioUiState(
     val installedFonts: List<InstalledFontEntry> = emptyList(),
     val availableFonts: List<AvailableFontEntry> = emptyList(),
     val customPresets: List<CustomPreset> = emptyList(),
+    // Fold-safe modal/selection state
+    val selectedInstalledId: String? = null,
+    val showExportSheet: Boolean = false,
     // Active Studio state
     val activeFontFile: File? = null,
     val metadata: FontMetadata? = null,
+    val coverage: FontCoverage? = null,
     val axisValues: Map<String, Float> = emptyMap(),
     val selectedPreset: String? = null,
     val previewMode: PreviewMode = PreviewMode.PLAYGROUND,
+    val studioControlTab: StudioControlTab = StudioControlTab.PRESETS,
+    val mockupWidthMode: MockupWidthMode = MockupWidthMode.COVER,
+    val isComparingOriginal: Boolean = false,
     val previewSampleText: String = "Dinesh Babu Nirvana",
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     // Universal typography tuning (applies to both static-synthesized and native variable fonts)
     val fontScalePct: Float = 100f,
     val lineHeightPct: Float = 100f,
@@ -71,6 +95,18 @@ data class StudioUiState(
                 String.format(Locale.US, "%.2f", v)
             } else {
                 String.format(Locale.US, "%.0f", v)
+            }
+            "'${axis.tag}' $formatted"
+        }
+    }
+
+    fun buildDefaultVariationSettings(): String {
+        val meta = metadata ?: return ""
+        return meta.axes.joinToString(", ") { axis ->
+            val formatted = if (axis.max - axis.min <= 2f) {
+                String.format(Locale.US, "%.2f", axis.defaultValue)
+            } else {
+                String.format(Locale.US, "%.0f", axis.defaultValue)
             }
             "'${axis.tag}' $formatted"
         }
@@ -101,6 +137,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
     val presets: List<StylePreset> = DefaultStylePresets.presets
+
+    private val undoStack = ArrayDeque<AxisSnapshot>()
+    private val redoStack = ArrayDeque<AxisSnapshot>()
+    private var lastUndoPushMs = 0L
 
     init {
         refreshAllLibraries()
@@ -152,29 +192,139 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(previewMode = mode) }
     }
 
-    fun updateFontScalePct(pct: Float) {
+    fun setStudioControlTab(tab: StudioControlTab) {
+        _uiState.update { it.copy(studioControlTab = tab) }
+    }
+
+    fun setMockupWidthMode(mode: MockupWidthMode) {
+        _uiState.update { it.copy(mockupWidthMode = mode) }
+    }
+
+    fun setLibraryFilter(filter: LibraryFilter) {
+        _uiState.update { it.copy(libraryFilter = filter) }
+    }
+
+    fun setComparingOriginal(comparing: Boolean) {
+        _uiState.update { it.copy(isComparingOriginal = comparing) }
+    }
+
+    fun setShowExportSheet(visible: Boolean) {
+        _uiState.update { it.copy(showExportSheet = visible) }
+    }
+
+    fun selectInstalledFont(entry: InstalledFontEntry?) {
+        _uiState.update { it.copy(selectedInstalledId = entry?.id) }
+    }
+
+    fun toggleInstalledFavorite(entry: InstalledFontEntry) {
+        viewModelScope.launch {
+            val updated = FontLibraryStore.toggleInstalledFavorite(getApplication(), entry.id)
+            _uiState.update {
+                it.copy(
+                    installedFonts = updated,
+                    statusMessage = if (!entry.isFavorite) "Pinned ${entry.displayName}" else "Unpinned ${entry.displayName}"
+                )
+            }
+        }
+    }
+
+    private fun currentSnapshot(state: StudioUiState): AxisSnapshot = AxisSnapshot(
+        axisValues = state.axisValues,
+        fontScalePct = state.fontScalePct,
+        lineHeightPct = state.lineHeightPct,
+        extraTracking = state.extraTracking,
+        customBoldWeight = state.customBoldWeight,
+        boldWeightManuallySet = state.boldWeightManuallySet
+    )
+
+    private fun pushUndoSnapshot(state: StudioUiState, force: Boolean = false) {
+        if (state.metadata == null) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastUndoPushMs < 350L) return
+        lastUndoPushMs = now
+        val snap = currentSnapshot(state)
+        if (undoStack.lastOrNull() == snap) return
+        undoStack.addLast(snap)
+        if (undoStack.size > 30) undoStack.removeFirst()
+        redoStack.clear()
+    }
+
+    fun undo() {
+        val state = _uiState.value
+        val prev = undoStack.removeLastOrNull() ?: return
+        redoStack.addLast(currentSnapshot(state))
         _uiState.update {
             it.copy(
+                axisValues = prev.axisValues,
+                fontScalePct = prev.fontScalePct,
+                lineHeightPct = prev.lineHeightPct,
+                extraTracking = prev.extraTracking,
+                customBoldWeight = prev.customBoldWeight,
+                boldWeightManuallySet = prev.boldWeightManuallySet,
+                selectedPreset = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+    }
+
+    fun redo() {
+        val state = _uiState.value
+        val next = redoStack.removeLastOrNull() ?: return
+        undoStack.addLast(currentSnapshot(state))
+        _uiState.update {
+            it.copy(
+                axisValues = next.axisValues,
+                fontScalePct = next.fontScalePct,
+                lineHeightPct = next.lineHeightPct,
+                extraTracking = next.extraTracking,
+                customBoldWeight = next.customBoldWeight,
+                boldWeightManuallySet = next.boldWeightManuallySet,
+                selectedPreset = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+    }
+
+    private fun clearUndoHistory() {
+        undoStack.clear()
+        redoStack.clear()
+        lastUndoPushMs = 0L
+    }
+
+    fun updateFontScalePct(pct: Float) {
+        _uiState.update {
+            pushUndoSnapshot(it)
+            it.copy(
                 fontScalePct = pct.coerceIn(85f, 115f),
-                selectedPreset = null
+                selectedPreset = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
             )
         }
     }
 
     fun updateLineHeightPct(pct: Float) {
         _uiState.update {
+            pushUndoSnapshot(it)
             it.copy(
                 lineHeightPct = pct.coerceIn(80f, 140f),
-                selectedPreset = null
+                selectedPreset = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
             )
         }
     }
 
     fun updateExtraTracking(tracking: Float) {
         _uiState.update {
+            pushUndoSnapshot(it)
             it.copy(
                 extraTracking = tracking.coerceIn(-60f, 120f),
-                selectedPreset = null
+                selectedPreset = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
             )
         }
     }
@@ -474,12 +624,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 700f
             }
+            clearUndoHistory()
             _uiState.update {
                 it.copy(
                     selectedTab = AppTab.STUDIO,
                     isLoading = false,
                     activeFontFile = rawFile,
                     metadata = inspected,
+                    coverage = null,
                     axisValues = initialValues,
                     fontScalePct = savedFontScalePct.coerceIn(85f, 115f),
                     lineHeightPct = savedLineHeightPct.coerceIn(80f, 140f),
@@ -487,20 +639,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     customBoldWeight = initBold,
                     boldWeightManuallySet = savedBoldWeight > 0f,
                     selectedPreset = null,
+                    isComparingOriginal = false,
+                    canUndo = false,
+                    canRedo = false,
                     customExportName = suggestedExportName ?: "${inspected.familyName} Custom",
                     statusMessage = "Loaded variable font (${inspected.axes.size} axes)"
                 )
             }
+            refreshCoverageInBackground(rawFile)
         } else {
-            _uiState.update {
-                it.copy(
-                    loadingMessage = "Static font (${inspected.glyphCount} glyphs). Synthesizing 8-axis Dynamic Variable Font..."
-                )
-            }
             val ctx = getApplication<Application>()
             val workDir = File(ctx.filesDir, "fonts").apply { mkdirs() }
-            val vfFile = File(workDir, "synthesized_vf.ttf")
-            val synthResult = PythonFontBridge.convertStaticToVariable(rawFile, vfFile)
+            val cacheHash = fileCacheKey(rawFile)
+            val vfFile = File(workDir, "synth_${cacheHash}.ttf")
+
+            val synthResult = if (vfFile.exists() && vfFile.length() > 1024L) {
+                _uiState.update { it.copy(loadingMessage = "Opening cached 8-axis Variable Font...") }
+                PythonFontBridge.inspectFont(vfFile).map {
+                    it.copy(wasSynthesized = true, cmapFixed = inspected.cmapFixed || it.cmapFixed)
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        loadingMessage = "Static font (${inspected.glyphCount} glyphs). Synthesizing 8-axis Dynamic Variable Font..."
+                    )
+                }
+                PythonFontBridge.convertStaticToVariable(rawFile, vfFile)
+            }
+
             synthResult.fold(
                 onSuccess = { vfMeta ->
                     val initialValues = vfMeta.axes.associate { axis ->
@@ -518,12 +684,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     val finalMeta = vfMeta.copy(cmapFixed = inspected.cmapFixed || vfMeta.cmapFixed)
                     val cmapNote = if (finalMeta.cmapFixed) " (Unicode cmap auto-repaired)" else ""
+                    clearUndoHistory()
                     _uiState.update {
                         it.copy(
                             selectedTab = AppTab.STUDIO,
                             isLoading = false,
                             activeFontFile = vfFile,
                             metadata = finalMeta,
+                            coverage = null,
                             axisValues = initialValues,
                             fontScalePct = savedFontScalePct.coerceIn(85f, 115f),
                             lineHeightPct = savedLineHeightPct.coerceIn(80f, 140f),
@@ -531,10 +699,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             customBoldWeight = initBold,
                             boldWeightManuallySet = savedBoldWeight > 0f,
                             selectedPreset = null,
+                            isComparingOriginal = false,
+                            canUndo = false,
+                            canRedo = false,
                             customExportName = suggestedExportName ?: "${vfMeta.familyName} Flex",
                             statusMessage = "Synthesized 8-axis Dynamic Variable Font$cmapNote!"
                         )
                     }
+                    refreshCoverageInBackground(vfFile)
                 },
                 onFailure = { err ->
                     _uiState.update {
@@ -548,8 +720,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun fileCacheKey(file: File): String {
+        val raw = "${file.absolutePath}|${file.length()}|${file.lastModified()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }.take(12)
+    }
+
+    private fun refreshCoverageInBackground(fontFile: File) {
+        viewModelScope.launch {
+            PythonFontBridge.analyzeCoverage(fontFile).onSuccess { cov ->
+                _uiState.update { state ->
+                    if (state.activeFontFile?.absolutePath == fontFile.absolutePath) {
+                        state.copy(coverage = cov)
+                    } else state
+                }
+            }
+        }
+    }
+
     fun updateAxis(tag: String, value: Float) {
         _uiState.update { state ->
+            pushUndoSnapshot(state)
             val nextAxes = state.axisValues + (tag to value)
             val nextBold = if (tag == "wght" && !state.boldWeightManuallySet) {
                 val wghtAxis = state.metadata?.axes?.firstOrNull { it.tag == "wght" }
@@ -562,7 +753,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 axisValues = nextAxes,
                 customBoldWeight = nextBold,
-                selectedPreset = null
+                selectedPreset = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+    }
+
+    fun resetSingleAxis(tag: String) {
+        _uiState.update { state ->
+            val axis = state.metadata?.axes?.firstOrNull { it.tag == tag } ?: return@update state
+            pushUndoSnapshot(state, force = true)
+            val nextAxes = state.axisValues + (tag to axis.defaultValue)
+            state.copy(
+                axisValues = nextAxes,
+                selectedPreset = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
             )
         }
     }
@@ -570,6 +777,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun applyPreset(preset: StylePreset) {
         _uiState.update { state ->
             val meta = state.metadata ?: return@update state
+            pushUndoSnapshot(state, force = true)
             val next = state.axisValues.toMutableMap()
             for (axis in meta.axes) {
                 val presetVal = preset.values[axis.tag]
@@ -587,7 +795,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 axisValues = next,
                 customBoldWeight = nextBold,
-                selectedPreset = preset.label
+                selectedPreset = preset.label,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
             )
         }
     }
@@ -595,6 +805,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun resetAxes() {
         _uiState.update { state ->
             val meta = state.metadata ?: return@update state
+            pushUndoSnapshot(state, force = true)
             val defaults = meta.axes.associate { it.tag to it.defaultValue }
             val wghtAxis = meta.axes.firstOrNull { it.tag == "wght" }
             val defaultBold = if (wghtAxis != null) {
@@ -609,7 +820,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 extraTracking = 0f,
                 customBoldWeight = defaultBold,
                 boldWeightManuallySet = false,
-                selectedPreset = null
+                selectedPreset = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
             )
         }
     }

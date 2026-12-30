@@ -113,6 +113,29 @@ object PythonFontBridge {
         }
     }
 
+    suspend fun analyzeCoverage(fontFile: File): Result<com.dinesh.samfonts.model.FontCoverage> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val raw = engineModule().callAttr("analyze_coverage", fontFile.absolutePath).toString()
+                val obj = JSONObject(raw)
+                if (!obj.optBoolean("ok", false)) {
+                    error(obj.optString("error", "Failed to analyze coverage"))
+                }
+                com.dinesh.samfonts.model.FontCoverage(
+                    hasBasicLatin = obj.optBoolean("hasBasicLatin", true),
+                    hasExtendedLatin = obj.optBoolean("hasExtendedLatin", false),
+                    hasDigits = obj.optBoolean("hasDigits", true),
+                    hasRupee = obj.optBoolean("hasRupee", false),
+                    hasCurrency = obj.optBoolean("hasCurrency", false),
+                    hasDevanagari = obj.optBoolean("hasDevanagari", false),
+                    hasTamil = obj.optBoolean("hasTamil", false),
+                    hasTelugu = obj.optBoolean("hasTelugu", false),
+                    hasTabularNums = obj.optBoolean("hasTabularNums", false),
+                    missingAsciiCount = obj.optInt("missingAsciiCount", 0)
+                )
+            }
+        }
+
     private fun parseMetadata(
         obj: JSONObject,
         wasSynthesized: Boolean,

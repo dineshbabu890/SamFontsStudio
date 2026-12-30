@@ -1025,3 +1025,54 @@ def export_oneui_pair(
         })
     except Exception as exc:
         return json.dumps({"ok": False, "error": str(exc)})
+
+
+def analyze_coverage(font_path: str) -> str:
+    """
+    Analyzes Unicode script, currency, digit, and OpenType tabular numeral (tnum)
+    coverage for a font file so Studio can display quick compatibility badges.
+    """
+    try:
+        tt = TTFont(font_path, lazy=False)
+        _fix_unicode_cmap_in_memory(tt)
+        cmap = tt.getBestCmap() or {}
+        cps = set(cmap.keys())
+
+        basic_latin_required = set(range(0x41, 0x5B)) | set(range(0x61, 0x7B))
+        digits_required = set(range(0x30, 0x3A))
+        ascii_printable = set(range(0x20, 0x7F))
+        missing_ascii = len(ascii_printable - cps)
+
+        has_basic_latin = basic_latin_required.issubset(cps)
+        has_digits = digits_required.issubset(cps)
+        has_ext_latin = any(0x00C0 <= cp <= 0x00FF for cp in cps)
+        has_rupee = 0x20B9 in cps
+        has_currency = all(cp in cps for cp in (0x0024, 0x20AC, 0x00A3))
+        has_devanagari = sum(1 for cp in range(0x0905, 0x093A) if cp in cps) >= 20
+        has_tamil = sum(1 for cp in range(0x0B85, 0x0BBA) if cp in cps) >= 15
+        has_telugu = sum(1 for cp in range(0x0C05, 0x0C3A) if cp in cps) >= 20
+
+        has_tnum = False
+        if "GSUB" in tt and getattr(tt["GSUB"].table, "FeatureList", None):
+            for rec in tt["GSUB"].table.FeatureList.FeatureRecord:
+                if rec.FeatureTag == "tnum":
+                    has_tnum = True
+                    break
+
+        tt.close()
+        return json.dumps({
+            "ok": True,
+            "hasBasicLatin": has_basic_latin,
+            "hasExtendedLatin": has_ext_latin,
+            "hasDigits": has_digits,
+            "hasRupee": has_rupee,
+            "hasCurrency": has_currency,
+            "hasDevanagari": has_devanagari,
+            "hasTamil": has_tamil,
+            "hasTelugu": has_telugu,
+            "hasTabularNums": has_tnum,
+            "missingAsciiCount": missing_ascii,
+        })
+    except Exception as exc:
+        return json.dumps({"ok": False, "error": str(exc)})
+

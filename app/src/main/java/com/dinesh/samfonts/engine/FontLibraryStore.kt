@@ -75,11 +75,12 @@ object FontLibraryStore {
                             lineHeightPct = o.optDouble("lineHeightPct", 100.0).toFloat(),
                             extraTracking = o.optDouble("extraTracking", 0.0).toFloat(),
                             boldWeight = o.optDouble("boldWeight", -1.0).toFloat(),
+                            isFavorite = o.optBoolean("isFavorite", false),
                             createdAt = o.optLong("createdAt", System.currentTimeMillis())
                         )
                     )
                 }
-                out.sortedByDescending { it.createdAt }
+                out.sortedWith(compareByDescending<InstalledFontEntry> { it.isFavorite }.thenByDescending { it.createdAt })
             }.getOrDefault(emptyList())
         }
 
@@ -143,6 +144,15 @@ object FontLibraryStore {
             remaining
         }
 
+    suspend fun toggleInstalledFavorite(context: Context, entryId: String): List<InstalledFontEntry> =
+        withContext(Dispatchers.IO) {
+            val updated = loadInstalledFonts(context).map {
+                if (it.id == entryId) it.copy(isFavorite = !it.isFavorite) else it
+            }.sortedWith(compareByDescending<InstalledFontEntry> { it.isFavorite }.thenByDescending { it.createdAt })
+            writeInstalledIndex(context, updated)
+            updated
+        }
+
     private fun writeInstalledIndex(context: Context, list: List<InstalledFontEntry>) {
         val arr = JSONArray()
         list.forEach { e ->
@@ -162,6 +172,7 @@ object FontLibraryStore {
                     put("lineHeightPct", e.lineHeightPct.toDouble())
                     put("extraTracking", e.extraTracking.toDouble())
                     put("boldWeight", e.boldWeight.toDouble())
+                    put("isFavorite", e.isFavorite)
                     put("createdAt", e.createdAt)
                 }
             )

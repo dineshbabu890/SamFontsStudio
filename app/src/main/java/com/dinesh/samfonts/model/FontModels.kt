@@ -1,15 +1,63 @@
 package com.dinesh.samfonts.model
 
 enum class AppTab(val label: String) {
-    INSTALLED("Installed"),
-    AVAILABLE("Available"),
+    INSTALLED("My Fonts"),
+    AVAILABLE("Library"),
     STUDIO("Studio")
 }
 
 enum class PreviewMode(val label: String) {
     PLAYGROUND("Playground"),
-    ONE_UI_MOCKUP("One UI Mockup")
+    ONE_UI_MOCKUP("One UI 9.5"),
+    COMPARE("Compare")
 }
+
+enum class StudioControlTab(val label: String) {
+    PRESETS("Presets"),
+    AXES("Axes"),
+    SPACING("Spacing"),
+    BOLD("Bold")
+}
+
+enum class MockupWidthMode(val label: String) {
+    COVER("Cover"),
+    MAIN("Main")
+}
+
+enum class LibraryFilter(val label: String) {
+    ALL("All"),
+    RECENT("Recent")
+}
+
+data class SpecimenPreset(
+    val label: String,
+    val text: String
+)
+
+object DefaultSpecimenPresets {
+    val presets: List<SpecimenPreset> = listOf(
+        SpecimenPreset("Name", "Dinesh Babu Nirvana"),
+        SpecimenPreset("Clock", "09:41 · Tue, 29 Dec"),
+        SpecimenPreset("Alpha", "Aa Bb Gg Rr Ss Zz"),
+        SpecimenPreset("Nums", "0123456789 ₹1,299.00"),
+        SpecimenPreset("Symbols", "@ # $ ₹ % & * ( ) ! ?"),
+        SpecimenPreset("Sentence", "The quick brown fox jumps over the lazy dog."),
+        SpecimenPreset("Indic", "नमस्ते · வணக்கம் · నమస్తే")
+    )
+}
+
+data class FontCoverage(
+    val hasBasicLatin: Boolean = true,
+    val hasExtendedLatin: Boolean = false,
+    val hasDigits: Boolean = true,
+    val hasRupee: Boolean = false,
+    val hasCurrency: Boolean = false,
+    val hasDevanagari: Boolean = false,
+    val hasTamil: Boolean = false,
+    val hasTelugu: Boolean = false,
+    val hasTabularNums: Boolean = false,
+    val missingAsciiCount: Int = 0
+)
 
 data class FontAxis(
     val tag: String,
@@ -42,6 +90,7 @@ data class InstalledFontEntry(
     val lineHeightPct: Float = 100f,
     val extraTracking: Float = 0f,
     val boldWeight: Float = -1f,
+    val isFavorite: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
 
